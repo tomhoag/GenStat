@@ -396,3 +396,53 @@ class TestStaleAndRecovered:
         assert title == "GenStat Back Online"
         assert body.endswith(f"after {text}.")
         assert mock_send.call_args[1].get("category") is None
+
+
+class TestExerciseReminderAction:
+    """The overdue-exercise push carries the category that adds the app's
+    "Remind me to reset at 12:30" button; no other push does."""
+
+    def _payloads(self, mock_client_cls, send):
+        client = mock_client_cls.return_value.__enter__.return_value
+        client.post.return_value = MagicMock(status_code=200, headers={})
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64]
+        with patch.object(notifier, "_get_jwt", return_value="jwt"):
+            send(notifier)
+        return [c.kwargs["json"] for c in client.post.call_args_list]
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    @patch("notifier_apns.httpx.Client")
+    def test_exercise_push_has_category(self, mock_client_cls):
+        payloads = self._payloads(mock_client_cls, lambda n: n.notify_exercise_overdue(9))
+        assert payloads[0]["aps"]["category"] == "EXERCISE_OVERDUE"
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    @patch("notifier_apns.httpx.Client")
+    @pytest.mark.parametrize("send", [
+        lambda n: n.notify_state_change(State.NORMAL, State.OUTAGE, _make_data(0, 240)),
+        lambda n: n.notify_state_change(State.NORMAL, State.CRITICAL, _make_data(0, 0)),
+        lambda n: n.notify_state_change(State.OUTAGE, State.NORMAL, _make_data()),
+        lambda n: n.notify_stale(20),
+        lambda n: n.notify_recovered(30),
+    ])
+    def test_other_pushes_have_no_category(self, mock_client_cls, send):
+        payloads = self._payloads(mock_client_cls, send)
+        assert payloads and all("category" not in p["aps"] for p in payloads)
+
+    def test_category_matches_the_app(self):
+        import os
+        from notifier_apns import EXERCISE_OVERDUE_APNS_CATEGORY
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(root, "GenStat", "Services", "ExerciseReminderAction.swift")) as f:
+            swift = f.read()
+        assert f'static let categoryIdentifier = "{EXERCISE_OVERDUE_APNS_CATEGORY}"' in swift
+
+
+    def test_exercise_push_keeps_per_phone_tracking(self):
+        notifier = _make_notifier()
+        delivered = set()
+        with patch.object(notifier, "_send", return_value=True) as send:
+            notifier.notify_exercise_overdue(9, delivered_to=delivered)
+        assert send.call_args.kwargs["delivered_to"] is delivered
+        assert send.call_args.kwargs["aps_category"] == "EXERCISE_OVERDUE"

@@ -45,6 +45,11 @@ _APNS_EXPIRATION_SECONDS = 24 * 3600
 # A retried alert older than this gets "(This happened at …)" appended.
 _LATE_AFTER = timedelta(minutes=2)
 
+# Notification category the app registers for the overdue-exercise push; it
+# adds the "Remind me to reset at 12:30" button. Must match
+# ExerciseReminderAction.categoryIdentifier in the app.
+EXERCISE_OVERDUE_APNS_CATEGORY = "EXERCISE_OVERDUE"
+
 
 # ── Concrete implementation ──────────────────────────────────────────────────
 
@@ -91,7 +96,8 @@ class APNsNotifier(Notifier):
         }
 
     def _send(self, title: str, message: str, priority: str = "10",
-              category: str | None = None, delivered_to: set[str] | None = None) -> bool:
+              category: str | None = None, delivered_to: set[str] | None = None,
+              aps_category: str | None = None) -> bool:
         """Send a push to registered devices via APNs HTTP/2.
 
         `category` names the app switch that governs this alert ("state_changes"
@@ -111,6 +117,9 @@ class APNsNotifier(Notifier):
         the devices still missing the push. Without it nothing is tracked, so
         a retry would repeat the push to every device; to avoid duplicates
         the result is then True as soon as any device has it.
+
+        `aps_category` sets the push's notification category (aps.category),
+        which decides which action buttons the app shows on it.
         """
         if not APNS_ENABLED:
             log.info(f"[apns disabled] {title}: {message}")
@@ -147,6 +156,8 @@ class APNsNotifier(Notifier):
                 "interruption-level": "time-sensitive",
             }
         }
+        if aps_category:
+            payload["aps"]["category"] = aps_category
 
         delivered = 0
         rejected: list[str] = []
@@ -260,6 +271,7 @@ class APNsNotifier(Notifier):
             priority="5",
             category="exercise_overdue",
             delivered_to=delivered_to,
+            aps_category=EXERCISE_OVERDUE_APNS_CATEGORY,
         )
 
     def test_push(self) -> None:
