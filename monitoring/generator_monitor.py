@@ -26,6 +26,19 @@ Staleness watchdog:
   launchd's KeepAlive then restarts it — this catches the "process alive
   but serial silently dead" failure mode that KeepAlive alone misses.
 
+Overdue-exercise reminder:
+  When the last weekly exercise (generator_status.last_exercise_at) is more
+  than `exercise_reminder_days` whole days old (default 7), one push a day,
+  "Generator has not exercised in N days", goes out at or after
+  `exercise_reminder_hour` local time (default 10). The day of the last
+  reminder is kept in exercise_reminder_state.json, so restarts don't resend.
+  The reminders stop as soon as an exercise is seen. See exercise_reminder.py.
+
+Per-device alert switches:
+  The GenStat app stores each phone's choices in device_tokens
+  (notify_state_changes, notify_exercise_overdue); the notifier only sends
+  each kind of alert to devices that have it switched on.
+
 Run (real hardware):
   python3 generator_monitor.py
 
@@ -39,6 +52,7 @@ Available scenarios: normal, weekly_test, outage, critical, all_states
 
 import argparse
 import logging
+import os
 import time
 from datetime import datetime, timezone
 
@@ -49,6 +63,7 @@ from config_secrets import config
 from transfer_switch import KohlerRDTReader, MockKohlerReader, MOCK_SCENARIOS
 from persistence_supabase import SupabasePersistence
 from notifier_apns import APNsNotifier
+from exercise_reminder import ExerciseReminder, parse_timestamp
 
 
 # ── Logging ───────────────────────────────────────────────────────────────────
@@ -72,6 +87,14 @@ STALE_THRESHOLD_MINUTES = config.getint(
     "monitor", "stale_threshold_minutes", fallback=15
 )
 
+# Overdue-exercise reminder: alert once the last exercise is more than this
+# many whole days old, once a day at or after this local hour (0-23).
+EXERCISE_REMINDER_DAYS = config.getint("monitor", "exercise_reminder_days", fallback=7)
+EXERCISE_REMINDER_HOUR = config.getint("monitor", "exercise_reminder_hour", fallback=10)
+EXERCISE_REMINDER_STATE_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "exercise_reminder_state.json"
+)
+
 
 # ── State change handler ────────────────────────────────────────────────────
 
@@ -85,6 +108,39 @@ def on_state_change(old_state: State, new_state: State, data: TransferSwitchData
 
     for notifier in notifiers:
         notifier.notify_state_change(old_state, new_state, data)
+
+
+# ── Overdue-exercise reminder ───────────────────────────────────────────────
+
+def load_last_exercise(reminder: ExerciseReminder, persistence: PersistenceBackend) -> None:
+    """Seed the reminder with generator_status.last_exercise_at from Supabase."""
+    when = parse_timestamp(persistence.get_last_exercise_at())
+    if when is not None:
+        reminder.record_exercise(when)
+        log.info(f"Last exercise: {when.isoformat()}")
+
+
+def check_exercise_reminder(reminder: ExerciseReminder, persistence: PersistenceBackend,
+                            notifiers: list[Notifier], now: datetime) -> None:
+    """Send today's overdue-exercise push if one is due. `now` is local and aware."""
+    if reminder.last_exercise_at is None:
+        # Startup lookup failed or no exercise has been recorded yet; try
+        # again, but no more than once an hour.
+        if reminder.due_for_lookup(now):
+            load_last_exercise(reminder, persistence)
+        if reminder.last_exercise_at is None:
+            return
+
+    days = reminder.due(now)
+    if days is None:
+        return
+
+    log.warning(f"Generator has not exercised in {days} days — sending reminder")
+    if all(notifier.notify_exercise_overdue(days) for notifier in notifiers):
+        reminder.mark_sent(now)
+    else:
+        log.warning("Overdue-exercise reminder not delivered — will retry in an hour")
+        reminder.mark_failed(now)
 
 
 # ── Main loop ─────────────────────────────────────────────────────────────────
@@ -146,6 +202,17 @@ def main() -> None:
         except ValueError:
             log.warning(f"Unknown state in Supabase: {saved_state}, starting as UNKNOWN")
 
+    # Overdue-exercise reminder. Not used in mock mode, where the simulated
+    # states would record fake exercises.
+    reminder = None
+    if not args.mock:
+        reminder = ExerciseReminder(
+            EXERCISE_REMINDER_STATE_PATH,
+            threshold_days=EXERCISE_REMINDER_DAYS,
+            send_hour=EXERCISE_REMINDER_HOUR,
+        )
+        load_last_exercise(reminder, persistence)
+
     # Staleness watchdog: tracks the last time we successfully parsed a
     # status block. Reset to "now" at startup so a monitor that comes up
     # with hardware already broken still gets a bounded grace period
@@ -187,10 +254,19 @@ def main() -> None:
             if new_state != current_state:
                 duration = int(time.time() - state_entered_at)
                 on_state_change(current_state, new_state, data, duration, persistence, notifiers)
+                if new_state == State.WEEKLY_TEST and reminder is not None:
+                    reminder.record_exercise(datetime.now(timezone.utc))
                 current_state = new_state
                 state_entered_at = time.time()
             else:
                 persistence.retry_pending_status()
+
+            # Only checked after a good read: with the serial link down the
+            # monitor can't know whether the generator exercised, and the
+            # staleness watchdog covers that case.
+            if reminder is not None:
+                check_exercise_reminder(reminder, persistence, notifiers,
+                                        datetime.now().astimezone())
 
             if not args.mock:
                 time.sleep(POLL_INTERVAL)

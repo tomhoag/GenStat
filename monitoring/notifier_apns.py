@@ -78,16 +78,28 @@ class APNsNotifier(Notifier):
             "apns-expiration": str(int(time.time()) + 3600),
         }
 
-    def _send(self, title: str, message: str, priority: str = "10") -> None:
-        """Send push notification to all registered devices via APNs HTTP/2."""
+    def _send(self, title: str, message: str, priority: str = "10",
+              category: str | None = None) -> bool:
+        """Send a push to registered devices via APNs HTTP/2.
+
+        `category` names the app switch that governs this alert ("state_changes"
+        or "exercise_overdue"); devices that turned it off are skipped. None
+        means the alert always goes to every active device.
+
+        Returns False only if there were devices to send to and none accepted
+        the push, so callers can retry later.
+        """
         if not APNS_ENABLED:
             log.info(f"[apns disabled] {title}: {message}")
-            return
+            return True
 
-        tokens = self._persistence.get_device_tokens()
+        tokens = self._persistence.get_device_tokens(category)
         if not tokens:
-            log.info("No device tokens registered — skipping push")
-            return
+            if category:
+                log.info(f"No device tokens want '{category}' alerts — skipping push")
+            else:
+                log.info("No device tokens registered — skipping push")
+            return True
 
         apns_host = self._get_apns_host()
         headers = self._build_headers(priority)
@@ -99,12 +111,14 @@ class APNsNotifier(Notifier):
             }
         }
 
+        delivered = 0
         try:
             with httpx.Client(http2=True) as client:
                 for token in tokens:
                     url = f"https://{apns_host}/3/device/{token}"
                     resp = client.post(url, headers=headers, json=payload)
                     if resp.status_code == 200:
+                        delivered += 1
                         apns_id = resp.headers.get("apns-id", "unknown")
                         log.info(f"APNs push sent to ...{token[-8:]} (apns-id: {apns_id})")
                     elif resp.status_code == 410:
@@ -114,6 +128,7 @@ class APNsNotifier(Notifier):
                         log.error(f"APNs error {resp.status_code} for ...{token[-8:]}: {resp.text}")
         except httpx.RequestError as e:
             log.error(f"Failed to send APNs push: {e}")
+        return delivered > 0
 
     def notify_state_change(self, old_state: State, new_state: State,
                             data: TransferSwitchData) -> None:
@@ -124,6 +139,7 @@ class APNsNotifier(Notifier):
                 f"Utility power lost. Generator is supplying the house.\n"
                 f"Generator voltage: {data.emergency_voltage}V",
                 priority="10",
+                category="state_changes",
             )
         elif new_state == State.CRITICAL:
             self._send(
@@ -131,6 +147,7 @@ class APNsNotifier(Notifier):
                 "Utility power is DOWN and generator is NOT running!\n"
                 "Immediate attention required.",
                 priority="10",
+                category="state_changes",
             )
         elif new_state == State.NORMAL and old_state in (State.OUTAGE, State.CRITICAL):
             self._send(
@@ -138,6 +155,7 @@ class APNsNotifier(Notifier):
                 "Utility power is back. Generator has shut down.\n"
                 "Check your weekly exercise schedule — the RDT may have cleared it.",
                 priority="5",
+                category="state_changes",
             )
 
     def notify_stale(self, minutes_since_last_read: int) -> None:
@@ -148,6 +166,15 @@ class APNsNotifier(Notifier):
             f"{minutes_since_last_read} minutes. The monitor is restarting itself — "
             f"check the serial/USB connection if this keeps happening.",
             priority="10",
+        )
+
+    def notify_exercise_overdue(self, days: int) -> bool:
+        """Send the daily reminder that the weekly exercise has not run."""
+        return self._send(
+            "Generator Exercise Overdue",
+            f"Generator has not exercised in {days} days",
+            priority="5",
+            category="exercise_overdue",
         )
 
     def test_push(self) -> None:

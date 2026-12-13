@@ -41,6 +41,8 @@ CREATE TABLE IF NOT EXISTS device_tokens (
     token       text NOT NULL UNIQUE,
     platform    text NOT NULL DEFAULT 'ios',
     active      boolean NOT NULL DEFAULT true,
+    notify_state_changes     boolean NOT NULL DEFAULT true,
+    notify_exercise_overdue  boolean NOT NULL DEFAULT true,
     created_at  timestamptz NOT NULL DEFAULT now(),
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
@@ -73,6 +75,11 @@ ALTER TABLE generator_status ADD COLUMN IF NOT EXISTS service_check_needed boole
 
 -- Add exercise hours tracking column.
 ALTER TABLE generator_status ADD COLUMN IF NOT EXISTS generator_exercise_hours real;
+
+-- Per-device alert switches, set from the app's Settings sheet. The monitor
+-- only sends each kind of push to devices that have it switched on.
+ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS notify_state_changes    boolean NOT NULL DEFAULT true;
+ALTER TABLE device_tokens ADD COLUMN IF NOT EXISTS notify_exercise_overdue boolean NOT NULL DEFAULT true;
 
 -- ── Seed data ───────────────────────────────────────────────────────────────
 

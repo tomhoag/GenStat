@@ -84,9 +84,13 @@ class PersistenceBackend(ABC):
         ...
 
     @abstractmethod
-    def get_device_tokens(self) -> list[str]:
-        """Return a list of active device tokens for push notifications."""
+    def get_device_tokens(self, category: str | None = None) -> list[str]:
+        """Return active device tokens; with a category, only devices that want that alert."""
         ...
+
+    def get_last_exercise_at(self) -> str | None:
+        """Return the stored time of the last exercise (ISO 8601), or None."""
+        return None
 
     @abstractmethod
     def mark_token_inactive(self, token: str) -> None:
@@ -107,3 +111,7 @@ class Notifier(ABC):
     def notify_stale(self, minutes_since_last_read: int) -> None:
         """Send notification that no successful serial read has happened in a while."""
         ...
+
+    def notify_exercise_overdue(self, days: int) -> bool:
+        """Send the daily overdue-exercise reminder. Return False if it could not be delivered."""
+        return True

@@ -166,3 +166,31 @@ class TestDeviceTokens:
         mock_patch.assert_called_once()
         args = mock_patch.call_args
         assert args[0][2] == {"active": False}
+
+
+class TestGetDeviceTokensByCategory:
+
+    @patch("supabase_client.get")
+    def test_unfiltered(self, mock_get):
+        mock_get.return_value = [{"token": "a"}, {"token": "b"}]
+        assert db.get_device_tokens() == ["a", "b"]
+        assert mock_get.call_args[0][1] == "active=eq.true&select=token"
+
+    @patch("supabase_client.get")
+    def test_filters_by_category_column(self, mock_get):
+        mock_get.return_value = [{"token": "a"}]
+        assert db.get_device_tokens("exercise_overdue") == ["a"]
+        assert "notify_exercise_overdue=eq.true" in mock_get.call_args[0][1]
+
+    @patch("supabase_client.get")
+    def test_everyone_opted_out_returns_empty(self, mock_get):
+        mock_get.return_value = []
+        assert db.get_device_tokens("state_changes") == []
+        assert mock_get.call_count == 1
+
+    @patch("supabase_client.get")
+    def test_falls_back_to_all_devices_if_filter_query_fails(self, mock_get):
+        # e.g. the notify_* columns haven't been added to the database yet
+        mock_get.side_effect = [None, [{"token": "a"}]]
+        assert db.get_device_tokens("state_changes") == ["a"]
+        assert mock_get.call_args[0][1] == "active=eq.true&select=token"

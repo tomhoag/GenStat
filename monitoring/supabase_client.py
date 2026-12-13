@@ -121,8 +121,29 @@ def patch(table: str, params: str, payload: dict[str, Any]) -> None:
 
 # ── Device token operations ──────────────────────────────────────────────────
 
-def get_device_tokens() -> list[str]:
-    """Fetch active device tokens from the device_tokens table."""
+# Alert categories the app lets each device switch on or off, mapped to the
+# device_tokens column that holds that device's choice.
+ALERT_CATEGORY_COLUMNS = {
+    "state_changes": "notify_state_changes",
+    "exercise_overdue": "notify_exercise_overdue",
+}
+
+
+def get_device_tokens(category: str | None = None) -> list[str]:
+    """Fetch active device tokens from the device_tokens table.
+
+    With a category (see ALERT_CATEGORY_COLUMNS), only devices that have
+    that alert switched on are returned. If the filtered query fails, for
+    example because the database has not been migrated to add the
+    notify_* columns yet, every active device is returned instead, so a
+    missing migration never silences alerts.
+    """
+    if category is not None:
+        column = ALERT_CATEGORY_COLUMNS[category]
+        rows = get("device_tokens", f"active=eq.true&{column}=eq.true&select=token")
+        if rows is not None:
+            return [row["token"] for row in rows]
+        log.warning(f"Could not filter device tokens by {column} — sending to all active devices")
     rows = get("device_tokens", "active=eq.true&select=token")
     return [row["token"] for row in rows] if rows else []
 

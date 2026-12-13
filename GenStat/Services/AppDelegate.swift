@@ -19,6 +19,7 @@ class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDele
         Task {
             do {
                 try await SupabaseService.registerDeviceToken(token)
+                NotificationSettings.shared.deviceTokenRegistered(token)
             } catch {
                 print("Failed to register device token: \(error)")
             }
