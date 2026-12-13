@@ -9,7 +9,7 @@
 -- functions below (issue #3).
 --
 -- Access model:
---   - anon (publishable key: app, widget, Scriptable): read generator_status
+--   - anon (publishable key: app and widget): read generator_status
 --     and generator_events; everything else goes through the SECURITY
 --     DEFINER functions below.
 --   - The monitoring service uses the secret key (monitoring/
@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS device_tokens (
 -- monitor get "permission denied" (42501). Grants decide whether a role can
 -- touch a table at all; the RLS policies below decide which rows.
 --
---   anon:         read status and events only (app, widget, Scriptable).
+--   anon:         read status and events only (app and widget).
 --   service_role: the monitor's secret key. It bypasses RLS but still needs
 --                 table privileges, and sequence use for the identity columns.
 --   authenticated: nothing; GenStat has no signed-in users.

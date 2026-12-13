@@ -73,8 +73,6 @@ GenStat/                              ← repo root
 │   ├── install.sh                    # Raspberry Pi / systemd installer only (macOS uses a LaunchDaemon plist)
 │   ├── requirements.txt
 │   └── README.md
-├── scriptable/                       # iPhone Home Screen widget script (Scriptable app)
-│   └── GenStat.js
 └── supabase/
     └── schema.sql                    # Database table definitions and RLS policies
 ```
@@ -124,7 +122,6 @@ The app and the push key must belong to the **same** Apple Developer team, or Ap
 
 - **iOS app** — See [GenStat/README.md](GenStat/README.md) for Xcode build instructions
 - **Monitoring service** — See [monitoring/README.md](monitoring/README.md) for deployment on a Raspberry Pi (systemd) or a Mac (`launchd`)
-- **Scriptable widget** — An alternative, lightweight way to see status on your iPhone Home Screen without installing the iOS app — see [monitoring/README.md](monitoring/README.md#displaying-status-on-iphone)
 
 ---
 
@@ -177,7 +174,7 @@ All monitoring data is stored in **Supabase** (hosted PostgreSQL with REST API).
 
 The two `notify_*` columns are set from the app's Settings sheet; the monitoring service only sends each kind of push to devices that have it switched on (see [monitoring/README.md](monitoring/README.md#per-device-alert-switches)).
 
-All tables use Row Level Security. The publishable (anon) key that ships in the app and the Scriptable widget can only read `generator_status` and `generator_events`; it can't write any table or read `device_tokens`. The app's writes go through four `SECURITY DEFINER` functions (register a device token, save its alert switches, clear the schedule check, log a service). The monitoring service uses a Supabase secret key, kept on the monitoring host in `monitoring/monitor_secrets.conf`, which bypasses RLS. Since October 30, 2026 Supabase no longer grants the API roles access to new tables automatically, so `schema.sql` grants each role exactly what it needs (anon: read status and events; service_role: everything the monitor does). The complete schema including indexes, triggers, and RLS policies is defined in [`supabase/schema.sql`](supabase/schema.sql).
+All tables use Row Level Security. The publishable (anon) key that ships in the app and its widget can only read `generator_status` and `generator_events`; it can't write any table or read `device_tokens`. The app's writes go through four `SECURITY DEFINER` functions (register a device token, save its alert switches, clear the schedule check, log a service). The monitoring service uses a Supabase secret key, kept on the monitoring host in `monitoring/monitor_secrets.conf`, which bypasses RLS. Since October 30, 2026 Supabase no longer grants the API roles access to new tables automatically, so `schema.sql` grants each role exactly what it needs (anon: read status and events; service_role: everything the monitor does). The complete schema including indexes, triggers, and RLS policies is defined in [`supabase/schema.sql`](supabase/schema.sql).
 
 ---
 

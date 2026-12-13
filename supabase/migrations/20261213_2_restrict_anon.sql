@@ -9,8 +9,8 @@
 -- Otherwise the monitor can't record state changes, and older app builds
 -- can't register for pushes or save their notification switches.
 --
--- After this, anon (the publishable key in the app, the widget and the
--- Scriptable script) can only read generator_status and generator_events.
+-- After this, anon (the publishable key in the app and its widget) can only
+-- read generator_status and generator_events.
 -- The monitor uses the secret key, which bypasses RLS.
 
 DROP POLICY IF EXISTS "Allow anonymous write"  ON generator_status;
