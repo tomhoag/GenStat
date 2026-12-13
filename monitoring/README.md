@@ -256,9 +256,9 @@ Runs as a `LaunchDaemon` so it starts at boot and restarts automatically (`KeepA
     <key>KeepAlive</key>
         <true/>
     <key>StandardOutPath</key>
-        <string>/Users/<user>/GenStat/monitoring/genstat.log</string>
+        <string>/Users/<user>/GenStat/monitoring/genstat-stderr.log</string>
     <key>StandardErrorPath</key>
-        <string>/Users/<user>/GenStat/monitoring/genstat.log</string>
+        <string>/Users/<user>/GenStat/monitoring/genstat-stderr.log</string>
 </dict>
 </plist>
 ```
@@ -274,17 +274,17 @@ tail -f /Users/<user>/GenStat/monitoring/genstat.log
 
 #### Log file and permissions
 
-launchd can't rotate the file it redirects stdout to, which is how `genstat.log` grew without limit. To have the monitor rotate its own log, make **both** of these changes together:
+launchd can't rotate the file it redirects stdout to, which is how `genstat.log` once grew without limit. So the monitor writes and rotates `genstat.log` itself (`log_file = genstat.log` under `[monitor]` in `monitor.conf`), and the plist above sends launchd's own stdout/stderr to `genstat-stderr.log`, which only catches output from before logging starts, such as a crash on import. The two go together: with `log_file` set but the plist still pointing at `genstat.log`, launchd and the monitor both write it, lines can appear twice, and after a rotation launchd keeps writing into the renamed `genstat.log.1`. The monitor logs a warning at startup when it finds that.
 
-1. Add `log_file = genstat.log` under `[monitor]` in `monitor.conf`.
-2. In the plist, point `StandardOutPath` and `StandardErrorPath` at `/Users/<user>/GenStat/monitoring/genstat-stderr.log` instead. That file then only catches output from before logging starts, such as a crash on import.
+To upgrade an install whose plist still points at `genstat.log`:
 
-Step 1 without step 2 leaves launchd and the monitor both writing `genstat.log`: lines can appear twice, and after a rotation launchd keeps writing into the renamed `genstat.log.1`. The monitor logs a warning at startup when it finds that. Step 2 needs a reload of the plist (`launchctl bootout` then `bootstrap`), not just a restart of the process.
+1. Make sure `monitor.conf` has `log_file = genstat.log` under `[monitor]`.
+2. In the plist, point `StandardOutPath` and `StandardErrorPath` at `/Users/<user>/GenStat/monitoring/genstat-stderr.log`, then reload it (`launchctl bootout` then `bootstrap`); a restart of the process alone doesn't pick up plist changes.
 3. Make the existing log and the secrets owner-only:
    ```bash
    chmod 600 ~/GenStat/monitoring/genstat.log ~/GenStat/Secrets.xcconfig ~/GenStat/AuthKey_*.p8 ~/GenStat/monitoring/monitor_secrets.conf
    ```
-4. Restart the daemon.
+4. Restart the daemon if step 2 didn't already.
 
 At startup the monitor logs a warning for `Secrets.xcconfig`, the APNs key or `monitoring/monitor_secrets.conf` (the Supabase secret key, once PR #13 is in) if other users can read them. The log no longer contains full device tokens, because httpx's per-request INFO lines are switched off.
 
@@ -342,6 +342,7 @@ poll_interval = 35
 stale_threshold_minutes = 15
 exercise_reminder_days = 7
 exercise_reminder_hour = 10
+log_file = genstat.log
 
 [apns]
 enabled = true
