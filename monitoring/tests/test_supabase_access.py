@@ -112,3 +112,40 @@ class TestExplicitGrants:
                    "clear_exercise_schedule_check()",
                    "log_service_completed(real)"):
             assert f"GRANT EXECUTE ON FUNCTION public.{fn} TO anon, authenticated;" in sql
+
+
+class TestKeyChoiceLogging:
+    """The key choice is logged from main(), after the log file is set up,
+    not at import time (where it ended up in launchd's stderr file)."""
+
+    def test_import_does_not_log(self, caplog):
+        import importlib
+        import logging
+        import supabase_client
+        with caplog.at_level(logging.INFO):
+            importlib.reload(supabase_client)
+        assert not [r for r in caplog.records if "Supabase:" in r.getMessage()]
+
+    def test_secret_key_logged(self, caplog, monkeypatch):
+        import logging
+        import supabase_client
+        monkeypatch.setattr(supabase_client, "USING_SECRET_KEY", True)
+        with caplog.at_level(logging.INFO):
+            supabase_client.log_key_choice()
+        assert "Supabase: using the secret key" in caplog.text
+
+    def test_fallback_warns(self, caplog, monkeypatch):
+        import logging
+        import supabase_client
+        monkeypatch.setattr(supabase_client, "USING_SECRET_KEY", False)
+        with caplog.at_level(logging.INFO):
+            supabase_client.log_key_choice()
+        assert any(r.levelno == logging.WARNING and "publishable key" in r.getMessage()
+                   for r in caplog.records)
+
+    def test_main_logs_it_after_log_setup(self):
+        import inspect
+        import generator_monitor
+        src = inspect.getsource(generator_monitor.main)
+        assert src.index("log_to_rotating_file(path)") < src.index("supabase_client.log_key_choice(log)")
+        assert src.index("supabase_client.log_key_choice(log)") < src.index("SupabasePersistence()")

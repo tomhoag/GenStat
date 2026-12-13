@@ -40,13 +40,23 @@ def choose_api_key(secret_key: str | None, publishable_key: str) -> tuple[str, b
 SUPABASE_KEY, USING_SECRET_KEY = choose_api_key(
     optional_secret("SUPABASE_SECRET_KEY"), require_secret("SUPABASE_KEY")
 )
-if USING_SECRET_KEY:
-    log.info("Supabase: using the secret key")
-else:
-    log.warning(
-        "Supabase: SUPABASE_SECRET_KEY not set in monitoring/monitor_secrets.conf — "
-        "using the publishable key. Writes will fail once anon access is restricted."
-    )
+
+
+def log_key_choice(logger: logging.Logger | None = None) -> None:
+    """Log which Supabase key is in use.
+
+    Called from generator_monitor.main() once logging is set up. Logging it
+    at import time sent the line to launchd's stderr file instead of the
+    monitor's log, before the log handler existed.
+    """
+    logger = logger or log
+    if USING_SECRET_KEY:
+        logger.info("Supabase: using the secret key")
+    else:
+        logger.warning(
+            "Supabase: SUPABASE_SECRET_KEY not set in monitoring/monitor_secrets.conf — "
+            "using the publishable key. Writes will fail now that anon access is restricted."
+        )
 
 SUPABASE_HEADERS = {
     "apikey"        : SUPABASE_KEY,
