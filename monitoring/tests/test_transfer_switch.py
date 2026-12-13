@@ -4,7 +4,7 @@ import pytest
 
 from interfaces import State, TransferSwitchData
 from transfer_switch import (
-    parse_block, determine_state, read_status_block,
+    parse_block, determine_state, read_status_block, StatusBlockReader,
     MockSerial, MockKohlerReader, MOCK_SCENARIOS, VOLTAGE_PRESENT,
 )
 
@@ -121,6 +121,57 @@ class TestDetermineState:
         assert determine_state(self._make_data(VOLTAGE_PRESENT - 1, 0)) == State.CRITICAL
 
 
+class TestOutageTail:
+    """Both voltages up is only an exercise when it isn't the end of an outage (#1)."""
+
+    def _both_up(self, position="normal", exerciser=False, test_mode=False):
+        data = TransferSwitchData()
+        data.normal_voltage = 222
+        data.emergency_voltage = 240
+        data.position = position
+        data.exerciser_active = exerciser
+        data.test_mode_active = test_mode
+        return data
+
+    def test_retransfer_delay_is_outage(self):
+        """Utility back but house still on the generator."""
+        assert determine_state(self._both_up("emergency"), State.OUTAGE) == State.OUTAGE
+
+    def test_emergency_position_is_outage_even_without_history(self):
+        """e.g. the monitor restarted mid-retransfer and has no previous state."""
+        assert determine_state(self._both_up("emergency")) == State.OUTAGE
+
+    def test_cool_down_after_outage_is_outage(self):
+        """Retransferred to utility, generator still running unloaded."""
+        assert determine_state(self._both_up("normal"), State.OUTAGE) == State.OUTAGE
+
+    def test_generator_running_after_critical_is_outage(self):
+        assert determine_state(self._both_up("normal"), State.CRITICAL) == State.OUTAGE
+
+    def test_from_normal_is_weekly_test(self):
+        assert determine_state(self._both_up("normal"), State.NORMAL) == State.WEEKLY_TEST
+
+    def test_exercise_continues(self):
+        assert determine_state(self._both_up("normal"), State.WEEKLY_TEST) == State.WEEKLY_TEST
+
+    def test_unknown_position_from_normal_is_weekly_test(self):
+        assert determine_state(self._both_up(None), State.NORMAL) == State.WEEKLY_TEST
+
+    def test_exerciser_flag_wins_after_outage(self):
+        assert determine_state(self._both_up("normal", exerciser=True), State.OUTAGE) == State.WEEKLY_TEST
+
+    def test_loaded_test_on_emergency_is_weekly_test(self):
+        assert determine_state(self._both_up("emergency", test_mode=True), State.NORMAL) == State.WEEKLY_TEST
+
+    def test_loaded_exercise_on_emergency_is_weekly_test(self):
+        assert determine_state(self._both_up("emergency", exerciser=True), State.NORMAL) == State.WEEKLY_TEST
+
+    def test_generator_stopping_ends_outage(self):
+        data = self._both_up("normal")
+        data.emergency_voltage = 0
+        assert determine_state(data, State.OUTAGE) == State.NORMAL
+
+
 # ── MockSerial ───────────────────────────────────────────────────────────────
 
 class TestMockSerial:
@@ -181,6 +232,71 @@ class TestReadStatusBlock:
         mock.close()
 
 
+class FakeSerial:
+    """readline() replays the given byte strings; b"" stands for a read timeout."""
+
+    def __init__(self, lines):
+        self._lines = list(lines)
+
+    def readline(self):
+        return self._lines.pop(0) if self._lines else b""
+
+
+def _block(*lines):
+    return [f"{l}\r\n".encode("ascii") for l in lines]
+
+
+BLOCK_HEAD = ("Code Version B1.07", "Normal Voltage      222", "Emergency Voltage   240")
+
+
+class TestStatusBlockReader:
+    """Flags after the position line must be captured (#1)."""
+
+    def test_flag_after_position_is_captured_at_quiet_gap(self):
+        ser = FakeSerial(_block(*BLOCK_HEAD, "Normal Position", "Exerciser Active") + [b""])
+        data = parse_block(StatusBlockReader(ser).read())
+        assert data.exerciser_active is True
+
+    def test_flag_after_position_captured_at_blank_line(self):
+        ser = FakeSerial(_block(*BLOCK_HEAD, "Normal Position", "Test Mode Active") + [b"\r\n"])
+        data = parse_block(StatusBlockReader(ser).read())
+        assert data.test_mode_active is True
+
+    def test_back_to_back_blocks_keep_next_header(self):
+        ser = FakeSerial(
+            _block(*BLOCK_HEAD, "Normal Position", "Exerciser Active")
+            + _block("Code Version B1.07", "Normal Voltage      222",
+                     "Emergency Voltage   0", "Normal Position")
+            + [b""]
+        )
+        reader = StatusBlockReader(ser)
+        first = parse_block(reader.read())
+        second_lines = reader.read()
+        second = parse_block(second_lines)
+        assert first.exerciser_active is True and first.emergency_voltage == 240
+        assert second_lines[0] == "Code Version B1.07"
+        assert second.emergency_voltage == 0 and second.exerciser_active is False
+
+    def test_incomplete_block_discarded_on_new_header(self):
+        ser = FakeSerial(
+            _block("Code Version B1.07", "Normal Voltage      999")
+            + _block("Code Version B1.07", "Normal Voltage      222",
+                     "Emergency Voltage   0", "Normal Position")
+            + [b""]
+        )
+        data = parse_block(StatusBlockReader(ser).read())
+        assert data.normal_voltage == 222
+
+    def test_read_error_returns_none(self):
+        import serial
+
+        class Broken:
+            def readline(self):
+                raise serial.SerialException("unplugged")
+
+        assert StatusBlockReader(Broken()).read() is None
+
+
 # ── MockKohlerReader ─────────────────────────────────────────────────────────
 
 class TestMockKohlerReader:
@@ -213,6 +329,25 @@ class TestMockKohlerReader:
         assert State.WEEKLY_TEST in states_seen
         assert State.OUTAGE in states_seen
         assert State.CRITICAL in states_seen
+
+    def test_outage_retransfer_scenario_has_no_fake_exercise(self):
+        """Retransfer delay and cool-down stay part of the outage (#1)."""
+        reader = MockKohlerReader(scenario="outage_retransfer", block_delay=0)
+        state = State.UNKNOWN
+        states = []
+        for _ in range(5):
+            data = reader.read_status()
+            state = reader.determine_state(data, state)
+            states.append(state)
+        reader.close()
+        assert states == [State.NORMAL, State.OUTAGE, State.OUTAGE, State.OUTAGE, State.NORMAL]
+
+    def test_weekly_test_scenario_captures_exerciser_flag(self):
+        reader = MockKohlerReader(scenario="weekly_test", block_delay=0)
+        reader.read_status()
+        data = reader.read_status()
+        reader.close()
+        assert data.exerciser_active is True
 
     def test_outage_scenario(self):
         reader = MockKohlerReader(scenario="outage", block_delay=0)

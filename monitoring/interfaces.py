@@ -9,6 +9,7 @@ This module defines the data structures and ABCs that all layers depend on:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 from enum import Enum
 
 
@@ -60,8 +61,8 @@ class TransferSwitchReader(ABC):
         ...
 
     @abstractmethod
-    def determine_state(self, data: TransferSwitchData) -> State:
-        """Map parsed data to a State enum value."""
+    def determine_state(self, data: TransferSwitchData, previous: State = State.UNKNOWN) -> State:
+        """Map parsed data to a State, given the monitor's current state before this reading."""
         ...
 
     @abstractmethod
@@ -84,8 +85,11 @@ class PersistenceBackend(ABC):
         ...
 
     @abstractmethod
-    def get_device_tokens(self, category: str | None = None) -> list[str]:
-        """Return active device tokens; with a category, only devices that want that alert."""
+    def get_device_tokens(self, category: str | None = None) -> list[str] | None:
+        """Return active device tokens; with a category, only devices that want that alert.
+
+        None means the lookup failed (not "no devices"), so the alert must be retried.
+        """
         ...
 
     def get_last_exercise_at(self) -> str | None:
@@ -103,15 +107,32 @@ class Notifier(ABC):
 
     @abstractmethod
     def notify_state_change(self, old_state: State, new_state: State,
-                            data: TransferSwitchData) -> None:
-        """Send notification appropriate for this state transition."""
+                            data: TransferSwitchData, occurred_at: "datetime | None" = None,
+                            delivered_to: "set[str] | None" = None) -> bool:
+        """Send the notification for this transition, if it warrants one.
+
+        Return False if it had to be sent and some device still hasn't got
+        it, so the caller can retry; True if it was delivered or none was
+        needed. `occurred_at` is set when retrying, so a late alert can say
+        when it happened. `delivered_to` is the caller's record of devices
+        that already have this alert: they are skipped, and devices reached
+        now are added, so a retry only goes to the ones still missing it.
+        """
         ...
 
     @abstractmethod
-    def notify_stale(self, minutes_since_last_read: int) -> None:
-        """Send notification that no successful serial read has happened in a while."""
+    def notify_stale(self, minutes_since_last_read: int) -> bool:
+        """Send notification that no successful serial read has happened in a while.
+
+        Return False if it couldn't be delivered.
+        """
         ...
 
-    def notify_exercise_overdue(self, days: int) -> bool:
-        """Send the daily overdue-exercise reminder. Return False if it could not be delivered."""
+    def notify_recovered(self, minutes_down: int) -> bool:
+        """Send notification that serial reads are working again after an outage."""
+        return True
+
+    def notify_exercise_overdue(self, days: int, delivered_to: "set[str] | None" = None) -> bool:
+        """Send the daily overdue-exercise reminder. Return False if some device
+        still needs it. `delivered_to` works as in notify_state_change."""
         return True

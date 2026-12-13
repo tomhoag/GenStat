@@ -35,7 +35,7 @@ If the test push doesn't arrive, see [Troubleshooting](#troubleshooting) below.
 
 ## How It Works
 
-The service reads voltage data from the transfer switch over RS-232 every ~30 seconds and determines which of four states the system is in:
+The service reads voltage data from the transfer switch over RS-232 about once a minute and determines which of four states the system is in:
 
 | Utility Voltage | Generator Voltage | State | What It Means |
 |---|---|---|---|
@@ -44,13 +44,22 @@ The service reads voltage data from the transfer switch over RS-232 every ~30 se
 | < 90V | ≥ 90V | **Outage** | Grid is down, generator is running |
 | < 90V | < 90V | **Critical** | Grid is down AND generator isn't running — needs attention |
 
-State is determined by voltage readings alone — no firmware flags required.
+Both voltages up is also how every outage ends: after utility returns, the switch waits out its retransfer delay with the house still on the generator (`Emergency Position`), then transfers back and lets the engine cool down before it stops. So when both voltages are up the monitor also looks at the switch position, the `Exerciser Active` / `Test Mode Active` lines, and the previous state:
+
+| Both voltages up, and… | State |
+|---|---|
+| `Exerciser Active` or `Test Mode Active` | **Weekly Test** (including a loaded exercise or test on emergency) |
+| switch on `Emergency Position` | **Outage** — house is still on the generator |
+| previous state was Outage or Critical | **Outage** — cool-down after retransfer; the outage ends when the generator stops |
+| otherwise | **Weekly Test** |
+
+This keeps the end of an outage from being logged as an exercise, so "Power Restored" fires and the outage duration is recorded when the generator stops. Try it with `--mock --scenario outage_retransfer`.
 
 ### What happens when the state changes
 
 When the system transitions between states, two things happen:
 
-1. **The event is recorded** — a row is inserted into Supabase with the previous state, new state, voltages, and how long the previous state lasted. Generator runtime hours are accumulated automatically.
+1. **The event is recorded** — a row is inserted into Supabase with the previous state, new state, voltages, and how long the previous state lasted. Generator runtime hours are accumulated automatically. If the current totals can't be read or the update fails, that run's hours are kept in `monitoring/pending_runtime_hours.json` (gitignored) and added on a later poll; a failed read is never treated as zero, so the lifetime totals can't be wiped.
 
 2. **You get a push notification** (for important transitions only):
    - **Outage starts** — "Utility power lost. Generator is supplying the house."
@@ -59,6 +68,14 @@ When the system transitions between states, two things happen:
    - Weekly test start/end is routine and doesn't notify.
 
    These three are the "state change" alerts. Each phone can switch them off in the app; see [Per-device alert switches](#per-device-alert-switches).
+
+### Alert delivery and retries
+
+A state-change alert is written to `monitoring/pending_alerts.json` (gitignored) before the push is attempted, and removed only once every phone that should get it has it. The queue records which phones already have it, so a retry goes only to the ones still missing it; a token APNs rejects for good (expired, or not for this app) doesn't hold it up. If the push fails — network down, Supabase unreachable so the device tokens can't be fetched, an APNs error, or an unreadable signing key — it's retried after 1, 2, 4 and 8 minutes, then every 15 minutes, for up to 24 hours. Because the queue is on disk, an alert also survives a crash or restart that happens after the new state was saved to Supabase. A retried alert that goes out more than 2 minutes late ends with "(This happened at …)". Alerts go out in the order they happened: while an older one is still failing, newer ones wait behind it, so "Power Restored" can't arrive before the "Power Outage" it follows.
+
+APNs is asked to keep trying to reach a phone that's off or out of signal for 24 hours (`apns-expiration`), not 1.
+
+A `generator_events` insert that still fails after its in-call retries is queued in memory, with its original `created_at`, and retried on later polls, so the event log has no gaps. Up to 100 are kept; this queue doesn't survive a restart.
 
 ### Overdue-exercise reminder
 
@@ -70,7 +87,7 @@ The Kohler RDT can clear its weekly exercise schedule after a transfer, so the m
 - **Message** — "Generator Exercise Overdue: Generator has not exercised in N days". The push carries the notification category `EXERCISE_OVERDUE`, so long-pressing it on the phone shows a **Remind me to reset at 12:30** button (see [GenStat/README.md](../GenStat/README.md#remind-me-to-reset-at-1230)). No other push sets a category.
 - **Restarts** — the date of the last reminder is saved in `monitoring/exercise_reminder_state.json` (gitignored, created at runtime), so a restart doesn't resend it the same day. Don't copy this file between hosts.
 - **Stopping** — reminders stop as soon as an exercise is seen, and the state file is cleared.
-- **Failed sends** — if no device accepts the push, it's retried an hour later rather than on every poll.
+- **Failed sends** — if a device that should get the push hasn't (or the device tokens couldn't be fetched), it's retried an hour later rather than on every poll, and the retry goes only to the devices still missing today's reminder.
 - **Not sent** — if no exercise has ever been recorded (the monitor can't tell "never" from "before monitoring began"), while the serial link is down (the monitor can't know whether the generator exercised; the staleness watchdog covers that), or in `--mock` mode.
 
 The policy lives in `exercise_reminder.py`; `generator_monitor.py` calls it after each good read.
@@ -93,6 +110,10 @@ The GenStat app's Settings sheet lets each phone switch off two kinds of push. T
 If the monitor goes `stale_threshold_minutes` (default 15, see [Configuration](#configuration)) without a single successful serial read, it sends a push alert ("GenStat Not Responding") and exits. On both deployments the process supervisor (`systemd` with `Restart=on-failure`, or `launchd` with `KeepAlive`) then restarts it automatically.
 
 This exists because the supervisor alone only restarts a *crashed* process — a process that stays alive but silently stops receiving serial data (e.g. after a USB adapter reset) looks "healthy" to the supervisor indefinitely. The watchdog turns that failure mode into a normal restart-and-alert instead of a silent, unbounded outage.
+
+- **Missing port.** If the serial port can't be opened at startup (adapter unplugged, or not enumerated yet after boot), the monitor keeps running and retries on every poll, so the watchdog alerts. It doesn't exit and restart silently.
+- **Dropouts.** After a failed read, the port is closed and reopened on the next poll, which usually recovers from a USB reset before the watchdog has to restart anything.
+- **One alert per outage.** "GenStat Not Responding" is sent once per outage, even though the watchdog keeps restarting the process. While the link stays down, it's repeated every `stale_reminder_hours` (default 6) with the total time down. When readings resume, one "GenStat Back Online" push says how long it was down. This state lives in `monitoring/stale_alert_state.json` (gitignored).
 
 ---
 
@@ -136,7 +157,7 @@ The chain has four components between the transfer switch and the host:
 
 ### Serial Protocol
 
-The Kohler MPAC 500 controller outputs status data automatically every ~30 seconds with no query required:
+The Kohler MPAC 500 controller outputs status data automatically about once a minute with no query required:
 
 - **Baud:** 19200 | **Data:** 8N1 | **Flow:** XOn/XOff
 
@@ -187,6 +208,8 @@ Normal Position
     ├── notifier_apns.py
     ├── exercise_reminder.py    ← overdue-exercise reminder policy
     ├── exercise_reminder_state.json  ← created at runtime (git-ignored)
+    ├── alert_queue.py          ← undelivered state-change alerts, retried with backoff
+    ├── pending_alerts.json     ← created at runtime (git-ignored)
     └── tests/                  ← pytest test suite
 ```
 
@@ -249,6 +272,22 @@ launchctl list | grep offbyone
 tail -f /Users/<user>/GenStat/monitoring/genstat.log
 ```
 
+#### Log file and permissions
+
+launchd can't rotate the file it redirects stdout to, which is how `genstat.log` grew without limit. To have the monitor rotate its own log, make **both** of these changes together:
+
+1. Add `log_file = genstat.log` under `[monitor]` in `monitor.conf`.
+2. In the plist, point `StandardOutPath` and `StandardErrorPath` at `/Users/<user>/GenStat/monitoring/genstat-stderr.log` instead. That file then only catches output from before logging starts, such as a crash on import.
+
+Step 1 without step 2 leaves launchd and the monitor both writing `genstat.log`: lines can appear twice, and after a rotation launchd keeps writing into the renamed `genstat.log.1`. The monitor logs a warning at startup when it finds that. Step 2 needs a reload of the plist (`launchctl bootout` then `bootstrap`), not just a restart of the process.
+3. Make the existing log and the secrets owner-only:
+   ```bash
+   chmod 600 ~/GenStat/monitoring/genstat.log ~/GenStat/Secrets.xcconfig ~/GenStat/AuthKey_*.p8 ~/GenStat/monitoring/monitor_secrets.conf
+   ```
+4. Restart the daemon.
+
+At startup the monitor logs a warning for `Secrets.xcconfig`, the APNs key or `monitoring/monitor_secrets.conf` (the Supabase secret key, once PR #13 is in) if other users can read them. The log no longer contains full device tokens, because httpx's per-request INFO lines are switched off.
+
 To restart after a code change, always use `launchctl kickstart -k` rather than manually `kill`-ing and re-launching the process by hand — a manually started process and the daemon's own respawned copy can end up running simultaneously and fighting over the serial port (`"device reports readiness to read but returned no data (device disconnected or multiple access on port?)"` in the log is the symptom).
 
 ### Raspberry Pi (`systemd`) — legacy / alternative
@@ -283,7 +322,7 @@ sudo systemctl start generator-monitor
 sudo systemctl status generator-monitor
 ```
 
-`install.sh` automates writing and enabling this unit — run it once as root on a fresh Pi (`sudo bash install.sh`).
+`install.sh` automates writing and enabling this unit — run it once as root on a fresh Pi (`sudo bash install.sh`). It's for Raspberry Pi / systemd only; on macOS, install the LaunchDaemon plist above by hand.
 
 ---
 
@@ -319,6 +358,9 @@ retry_delay = 2
 
 - **`serial.port`** — `/dev/ttyUSB0` on a Pi; on macOS this is a `/dev/cu.usbserial-XXXX` path that's specific to the physical adapter (check `ls /dev/cu.*`).
 - **`monitor.stale_threshold_minutes`** — how long the monitor can go without a successful serial read before it alerts and restarts itself (see [Staleness watchdog](#staleness-watchdog)). Omitting this key defaults to 15.
+- **`monitor.critical_confirm_readings`** — how many consecutive Critical readings it takes before the monitor enters Critical and sends "Generator Critical". Default 2. The first reading after utility drops often shows both voltages low because the generator is still starting. Set to 1 to alert on a single reading.
+- **`monitor.log_file`** — when set (for example `genstat.log`, relative to `monitoring/`), the monitor writes its log to this file itself, rotates it at 10 MB keeping 5 old copies (`genstat.log.1` … `.5`), and creates the files owner-only (`600`). When unset, it logs to stderr as before. Only set it together with the plist change described in [Log file and permissions](#log-file-and-permissions), or launchd and the monitor both write `genstat.log`.
+- **`monitor.stale_reminder_hours`** — while the serial link stays down, how often "GenStat Not Responding" is repeated. Default 6.
 - **`monitor.exercise_reminder_days`** — the reminder fires once the last exercise is more than this many whole days old. Default 7. See [Overdue-exercise reminder](#overdue-exercise-reminder).
 - **`monitor.exercise_reminder_hour`** — the local hour (0–23) from which the daily reminder can be sent. Default 10.
 - **`apns.key_id`** / **`apns.team_id`** — the APNs Auth Key and the Apple Developer team it belongs to. They must be the same team that signs the app: currently Off By One Studio LLC, `U8CJZMVND9`, with key `2YAF9CJDHJ`. The key file `AuthKey_<key_id>.p8` goes in the project root. See the [root README](../README.md#3-apple-developer-team-and-push-key).
@@ -331,7 +373,7 @@ Credentials (Supabase URL and API key) are stored separately in `Secrets.xcconfi
 
 Two ways to see current status on your phone:
 
-1. **The Xcode iOS app** — full native UI, reads the same `generator_status` table, and is where you set which pushes each phone gets. It's signed with the paid Off By One Studio LLC team, so a development install lasts until its provisioning profile expires (about a year) instead of the 7 days a free "personal team" signature gets; TestFlight would remove the cable install entirely.
+1. **The Xcode iOS app** — full native UI, reads the same `generator_status` table, and is where you set which pushes each phone gets. It's signed with the paid Off By One Studio LLC team, so a development install keeps working until the earlier of two dates: when the Apple Development certificate that signed it expires, or when its provisioning profile does. For the current build the certificate expires first, on June 10, 2027 (the profile runs to December 12, 2027). Renewing the expired one in Xcode and reinstalling resets the clock. A free "personal team" signature lasts only 7 days; TestFlight would remove the cable install entirely.
 2. **`scriptable/GenStat.js`** — a [Scriptable](https://apps.apple.com/us/app/scriptable/id1405459188) (free) Home Screen widget that fetches `generator_status` directly via the Supabase REST API using the publishable/anon key. No Xcode, no signing, no expiry — just paste the script into the Scriptable app and add it as a widget. Good lightweight alternative while the native app is unpublished.
 
 ---
@@ -352,7 +394,7 @@ This is a DNS resolution failure for the Supabase hostname, not a credentials pr
 
 **No push notification received**
 Run `python3 generator_monitor.py --test-push` and check the output. Common causes:
-- Device token in Supabase is stale (app was reinstalled) — delete old tokens from the `device_tokens` table and relaunch the app
+- Device token in Supabase is stale (app was reinstalled) — tokens that APNs rejects (`410`, or `400 BadDeviceToken` / `DeviceTokenNotForTopic` while another device accepts the push) are marked inactive automatically. If APNs rejects *every* token, the monitor logs a config error and deactivates none — check `use_sandbox`, `bundle_id` and `team_id`
 - Focus mode on the iPhone is blocking notifications — add GenStat to the allowed apps list
 - `use_sandbox = true` in `monitor.conf` but the app was built with a production profile (or vice versa)
 - The push key and the app are from different Apple Developer teams — APNs answers with `InvalidProviderToken` or `BadDeviceToken`. `team_id` and the key must match the team that signs the app (see [Configuration](#configuration))
@@ -386,7 +428,8 @@ monitoring/
 ├── notifier_apns.py            # APNs push notification notifier
 ├── exercise_reminder.py        # Overdue-exercise reminder policy and its state file
 ├── requirements.txt
-├── install.sh                  # Raspberry Pi / systemd installer
+├── host_hygiene.py             # Rotating log file, quiet httpx logging, secret-permission check
+├── install.sh                  # Raspberry Pi / systemd installer (not used on macOS)
 ├── README.md
 └── tests/                      # pytest test suite
 
@@ -410,8 +453,9 @@ Three abstract base classes define the contract between layers:
 - `get_last_exercise_at() → str | None` — stored time of the last exercise (has a default that returns `None`)
 
 **`Notifier`** — sends notifications on state transitions
-- `notify_state_change(old_state, new_state, data)`
-- `notify_stale(minutes_since_last_read)` — sent by the staleness watchdog before it restarts the process
+- `notify_state_change(old_state, new_state, data, occurred_at=None, delivered_to=None) → bool` — returns `False` if a device that should get the alert hasn't, so `generator_monitor` keeps it queued; `occurred_at` is passed on retries, and `delivered_to` is the queue's record of which devices already have it
+- `notify_stale(minutes_down) → bool` — sent by the staleness watchdog before it restarts the process (once per outage, then every `stale_reminder_hours`)
+- `notify_recovered(minutes_down) → bool` — "back online" after a stale alert
 - `notify_exercise_overdue(days) → bool` — the daily overdue-exercise reminder; returns `False` if no device accepted it, so the caller retries later
 
 Each notifier implements its own policy for which transitions warrant a notification, and tags each push with the category the app's per-device switches control. Notifiers that need device tokens (e.g., `APNsNotifier`) receive the `PersistenceBackend` via constructor injection rather than accessing the database directly.
