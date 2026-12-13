@@ -50,7 +50,7 @@ Run (mock mode):
   python3 generator_monitor.py --mock --scenario weekly_test
   python3 generator_monitor.py --mock --scenario all_states --block-delay 3
 
-Available scenarios: normal, weekly_test, outage, critical, all_states
+Available scenarios: normal, weekly_test, outage, outage_retransfer, critical, all_states
 """
 
 import argparse
@@ -295,7 +295,7 @@ def main() -> None:
             stale_alert_sent = False
             handle_recovered(stale, notifiers, datetime.now(timezone.utc))
 
-            new_state = reader.determine_state(data)
+            new_state = reader.determine_state(data, current_state)
             log.info(f"State: {new_state.value} — {STATE_MESSAGES.get(new_state, '')}")
 
             if new_state != current_state:

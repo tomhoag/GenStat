@@ -15,6 +15,26 @@ T0 = datetime(2026, 12, 12, 22, 0, tzinfo=timezone.utc)
 BLOCK = ["Code Version B1.07", "Normal Voltage      222", "Emergency Voltage   0", "Normal Position"]
 
 
+def _port(lines, then_fail=False):
+    """A fake serial port: the lines, a quiet gap, then (optionally) an error."""
+    port = MagicMock()
+    reads = [l.encode() + b"\r\n" for l in lines] + [b""]
+    def readline():
+        if reads:
+            return reads.pop(0)
+        if then_fail:
+            raise serial.SerialException("device reports readiness to read but returned no data")
+        return b""
+    port.readline.side_effect = readline
+    return port
+
+
+def _failing_port():
+    port = MagicMock()
+    port.readline.side_effect = serial.SerialException("device disconnected")
+    return port
+
+
 class TestKohlerRDTReaderRecovery:
 
     @patch("transfer_switch.serial.Serial", side_effect=serial.SerialException("no such file"))
@@ -23,20 +43,17 @@ class TestKohlerRDTReaderRecovery:
         assert reader.read_status() is None
         assert mock_serial.call_count == 2  # once at startup, once on the read
 
-    @patch("transfer_switch.read_status_block", return_value=BLOCK)
     @patch("transfer_switch.serial.Serial")
-    def test_port_appearing_later_is_used(self, mock_serial, _block):
-        mock_serial.side_effect = [serial.SerialException("not yet"), MagicMock()]
+    def test_port_appearing_later_is_used(self, mock_serial):
+        mock_serial.side_effect = [serial.SerialException("not yet"), _port(BLOCK)]
         reader = KohlerRDTReader(port="/dev/cu.usbserial-X")
         data = reader.read_status()
         assert data is not None and data.normal_voltage == 222
 
-    @patch("transfer_switch.read_status_block")
     @patch("transfer_switch.serial.Serial")
-    def test_failed_read_closes_and_reopens(self, mock_serial, mock_block):
-        first, second = MagicMock(), MagicMock()
+    def test_failed_read_closes_and_reopens(self, mock_serial):
+        first, second = _failing_port(), _port(BLOCK)
         mock_serial.side_effect = [first, second]
-        mock_block.side_effect = [None, BLOCK]
         reader = KohlerRDTReader(port="/dev/cu.usbserial-X")
 
         assert reader.read_status() is None
@@ -44,7 +61,25 @@ class TestKohlerRDTReaderRecovery:
         data = reader.read_status()
         assert data is not None
         assert mock_serial.call_count == 2
-        assert mock_block.call_args.args[0] is second
+        second.readline.assert_called()
+
+    @patch("transfer_switch.serial.Serial")
+    def test_reopen_gets_a_fresh_block_reader(self, mock_serial):
+        """Merge of #8 and #11: after a reopen, reads go to the new port and a
+        header line held over from the old port is not glued onto new data."""
+        # The old port delivers a block, then the next block's header, then fails.
+        old = _port(BLOCK + ["Code Version OLD"], then_fail=True)
+        new = _port(["Code Version B1.07", "Normal Voltage      0",
+                     "Emergency Voltage   240", "Emergency Position"])
+        mock_serial.side_effect = [old, new]
+        reader = KohlerRDTReader(port="/dev/cu.usbserial-X")
+
+        assert reader.read_status().normal_voltage == 222
+        assert reader.read_status() is None          # old port fails, gets closed
+        data = reader.read_status()                  # reopened
+        assert data.emergency_voltage == 240 and data.position == "emergency"
+        assert reader._blocks._ser is new
+        assert reader._blocks._pending is None
 
     @patch("transfer_switch.serial.Serial")
     def test_close_error_is_ignored(self, mock_serial):

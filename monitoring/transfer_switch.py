@@ -107,6 +107,54 @@ MOCK_SCENARIOS = {
         ),
     ],
 
+    "outage_retransfer": [
+        # normal
+        (
+            "Code Version B1.07\r\n"
+            "Normal Voltage      222\r\n"
+            "Normal Frequency    60.0\r\n"
+            "Emergency Voltage   0\r\n"
+            "Emergency Frequency 0.0\r\n"
+            "Normal Position\r\n"
+        ),
+        # utility fails, generator takes over
+        (
+            "Code Version B1.07\r\n"
+            "Normal Voltage      0\r\n"
+            "Normal Frequency    0.0\r\n"
+            "Emergency Voltage   240\r\n"
+            "Emergency Frequency 60.0\r\n"
+            "Emergency Position\r\n"
+        ),
+        # utility back, retransfer delay: house still on generator
+        (
+            "Code Version B1.07\r\n"
+            "Normal Voltage      222\r\n"
+            "Normal Frequency    60.0\r\n"
+            "Emergency Voltage   240\r\n"
+            "Emergency Frequency 60.0\r\n"
+            "Emergency Position\r\n"
+        ),
+        # retransferred to utility, generator cooling down unloaded
+        (
+            "Code Version B1.07\r\n"
+            "Normal Voltage      222\r\n"
+            "Normal Frequency    60.0\r\n"
+            "Emergency Voltage   240\r\n"
+            "Emergency Frequency 60.0\r\n"
+            "Normal Position\r\n"
+        ),
+        # generator stopped
+        (
+            "Code Version B1.07\r\n"
+            "Normal Voltage      222\r\n"
+            "Normal Frequency    60.0\r\n"
+            "Emergency Voltage   0\r\n"
+            "Emergency Frequency 0.0\r\n"
+            "Normal Position\r\n"
+        ),
+    ],
+
     "critical": [
         # normal
         (
@@ -284,15 +332,30 @@ def parse_block(lines: list[str]) -> TransferSwitchData:
     return data
 
 
-def determine_state(data: TransferSwitchData) -> State:
+def determine_state(data: TransferSwitchData, previous: State = State.UNKNOWN) -> State:
     """
     Determine system state from parsed transfer switch data.
-    State is determined by voltage readings only.
 
       utility present  + generator idle    = NORMAL
-      utility present  + generator running = WEEKLY_TEST
+      utility present  + generator running = WEEKLY_TEST, except as below
       utility absent   + generator running = OUTAGE
       utility absent   + generator idle    = CRITICAL
+
+    Both voltages are also up at the end of every outage: during the
+    retransfer delay the house stays on the generator (position =
+    emergency), and after retransfer the engine runs its cool-down
+    (position = normal) before stopping. Neither is an exercise, so when
+    both voltages are up:
+
+      - Exerciser Active / Test Mode Active  -> WEEKLY_TEST (a loaded
+        exercise or test can transfer to emergency)
+      - position = emergency                 -> OUTAGE (house still on
+        the generator)
+      - previous state OUTAGE or CRITICAL    -> OUTAGE (outage tail runs
+        until the generator stops)
+      - otherwise                            -> WEEKLY_TEST
+
+    `previous` is the monitor's current state before this reading.
     """
     if data.normal_voltage is None or data.emergency_voltage is None:
         log.warning("Incomplete data — cannot determine state")
@@ -304,6 +367,12 @@ def determine_state(data: TransferSwitchData) -> State:
     if utility_up and not generator_up:
         return State.NORMAL
     if utility_up and generator_up:
+        if data.exerciser_active or data.test_mode_active:
+            return State.WEEKLY_TEST
+        if data.position == "emergency":
+            return State.OUTAGE
+        if previous in (State.OUTAGE, State.CRITICAL):
+            return State.OUTAGE
         return State.WEEKLY_TEST
     if not utility_up and generator_up:
         return State.OUTAGE
@@ -313,57 +382,73 @@ def determine_state(data: TransferSwitchData) -> State:
     return State.UNKNOWN
 
 
-def read_status_block(ser) -> list[str] | None:
+class StatusBlockReader:
     """
-    Read lines from serial port until we have a complete status block.
-    Resets when it sees a new 'Code Version' header to avoid block bleed.
-    Returns a list of lines, or None on timeout.
-    """
-    lines = []
-    found_normal_v = False
-    found_emergency_v = False
-    found_position = False
-    deadline = time.time() + READ_TIMEOUT
+    Reads complete status blocks from a serial port (or MockSerial).
 
-    while time.time() < deadline:
-        try:
-            raw = ser.readline()
-            if not raw:
-                continue
-            line = raw.decode("ascii", errors="replace").strip()
+    A block has both voltages and a position line, and may also have
+    "Exerciser Active" / "Test Mode Active" lines, which can come after the
+    position line. So a block is only returned once it has ended: at the
+    quiet gap after it (an empty read or blank line; the RDT sends a block
+    about once a minute) or when the next "Code Version" header
+    arrives. That header is kept for the next read, so no data is lost
+    when blocks arrive back to back.
+    """
+
+    def __init__(self, ser) -> None:
+        self._ser = ser
+        self._pending: str | None = None
+
+    def read(self) -> list[str] | None:
+        """Return the next complete block's lines, or None on timeout or read error."""
+        lines: list[str] = []
+        if self._pending is not None:
+            lines.append(self._pending)
+            self._pending = None
+        deadline = time.time() + READ_TIMEOUT
+
+        while time.time() < deadline:
+            try:
+                raw = self._ser.readline()
+            except (OSError, serial.SerialException) as e:
+                log.error(f"Serial read error: {e}")
+                return None
+
+            line = raw.decode("ascii", errors="replace").strip() if raw else ""
             if not line:
+                # Quiet gap: the block (if complete) has ended.
+                if _is_complete(lines):
+                    return lines
                 continue
 
-            # New block starting — reset if we already have some lines
             if "Code Version" in line and lines:
-                log.debug("  new block detected, resetting buffer")
+                if _is_complete(lines):
+                    self._pending = line
+                    return lines
+                log.debug("  new block detected, discarding incomplete block")
                 lines = []
-                found_normal_v = False
-                found_emergency_v = False
-                found_position = False
 
             lines.append(line)
             log.debug(f"  rx: {line}")
 
-            if "Normal Voltage" in line:
-                found_normal_v = True
-            if "Emergency Voltage" in line:
-                found_emergency_v = True
-            if "Position" in line:
-                found_position = True
+        if _is_complete(lines):
+            return lines
+        log.warning("Timed out waiting for status block")
+        return None
 
-            # Return as soon as we have both voltages and position.
-            # Exerciser/Test flags will be captured if they appear
-            # before the next Code Version header.
-            if found_normal_v and found_emergency_v and found_position:
-                return lines
 
-        except (OSError, serial.SerialException) as e:
-            log.error(f"Serial read error: {e}")
-            return None
+def _is_complete(lines: list[str]) -> bool:
+    """True once a block has both voltages and a position line."""
+    return (
+        any("Normal Voltage" in l for l in lines)
+        and any("Emergency Voltage" in l for l in lines)
+        and any("Position" in l for l in lines)
+    )
 
-    log.warning("Timed out waiting for status block")
-    return None
+
+def read_status_block(ser) -> list[str] | None:
+    """Read one complete status block. See StatusBlockReader."""
+    return StatusBlockReader(ser).read()
 
 
 # ── Concrete readers ─────────────────────────────────────────────────────────
@@ -383,6 +468,7 @@ class KohlerRDTReader(TransferSwitchReader):
         self._port = port
         self._baud = baud
         self._ser = None
+        self._blocks: StatusBlockReader | None = None
         self._open()
 
     def _open(self) -> bool:
@@ -399,7 +485,11 @@ class KohlerRDTReader(TransferSwitchReader):
         except (serial.SerialException, OSError) as e:
             log.error(f"Could not open serial port {self._port}: {e}")
             self._ser = None
+            self._blocks = None
             return False
+        # A fresh reader for the new port: the old one holds the closed port
+        # and may hold a header line from before the failure.
+        self._blocks = StatusBlockReader(self._ser)
         log.info("Serial port opened successfully")
         return True
 
@@ -412,19 +502,20 @@ class KohlerRDTReader(TransferSwitchReader):
         except (serial.SerialException, OSError) as e:
             log.warning(f"Error closing serial port: {e}")
         self._ser = None
+        self._blocks = None
 
     def read_status(self) -> TransferSwitchData | None:
         if self._ser is None and not self._open():
             return None
-        lines = read_status_block(self._ser)
+        lines = self._blocks.read()
         if lines is None:
             log.warning("Read failed — reopening serial port on next attempt")
             self._drop()
             return None
         return parse_block(lines)
 
-    def determine_state(self, data: TransferSwitchData) -> State:
-        return determine_state(data)
+    def determine_state(self, data: TransferSwitchData, previous: State = State.UNKNOWN) -> State:
+        return determine_state(data, previous)
 
     def close(self) -> None:
         self._drop()
@@ -437,15 +528,16 @@ class MockKohlerReader(TransferSwitchReader):
     def __init__(self, scenario: str = "all_states", block_delay: float = 2.0) -> None:
         log.info(f"MOCK MODE — scenario: {scenario}")
         self._mock = MockSerial(scenario=scenario, block_delay=block_delay)
+        self._blocks = StatusBlockReader(self._mock)
 
     def read_status(self) -> TransferSwitchData | None:
-        lines = read_status_block(self._mock)
+        lines = self._blocks.read()
         if lines is None:
             return None
         return parse_block(lines)
 
-    def determine_state(self, data: TransferSwitchData) -> State:
-        return determine_state(data)
+    def determine_state(self, data: TransferSwitchData, previous: State = State.UNKNOWN) -> State:
+        return determine_state(data, previous)
 
     def close(self) -> None:
         self._mock.close()

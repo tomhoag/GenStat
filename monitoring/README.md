@@ -44,7 +44,16 @@ The service reads voltage data from the transfer switch over RS-232 every ~30 se
 | < 90V | ≥ 90V | **Outage** | Grid is down, generator is running |
 | < 90V | < 90V | **Critical** | Grid is down AND generator isn't running — needs attention |
 
-State is determined by voltage readings alone — no firmware flags required.
+Both voltages up is also how every outage ends: after utility returns, the switch waits out its retransfer delay with the house still on the generator (`Emergency Position`), then transfers back and lets the engine cool down before it stops. So when both voltages are up the monitor also looks at the switch position, the `Exerciser Active` / `Test Mode Active` lines, and the previous state:
+
+| Both voltages up, and… | State |
+|---|---|
+| `Exerciser Active` or `Test Mode Active` | **Weekly Test** (including a loaded exercise or test on emergency) |
+| switch on `Emergency Position` | **Outage** — house is still on the generator |
+| previous state was Outage or Critical | **Outage** — cool-down after retransfer; the outage ends when the generator stops |
+| otherwise | **Weekly Test** |
+
+This keeps the end of an outage from being logged as an exercise, so "Power Restored" fires and the outage duration is recorded when the generator stops. Try it with `--mock --scenario outage_retransfer`.
 
 ### What happens when the state changes
 
