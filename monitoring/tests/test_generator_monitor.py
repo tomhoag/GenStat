@@ -107,3 +107,45 @@ class TestStateResumption:
             pass
 
         assert current_state == State.UNKNOWN
+
+
+class TestOutageTailEndToEnd:
+    """An outage that ends with retransfer delay and cool-down (#1)."""
+
+    def test_no_fake_exercise_and_power_restored_fires(self):
+        from transfer_switch import MockKohlerReader
+
+        reader = MockKohlerReader(scenario="outage_retransfer", block_delay=0)
+        persistence = MagicMock()
+        notifier = MagicMock()
+        current = State.UNKNOWN
+        transitions = []
+        for _ in range(5):
+            data = reader.read_status()
+            new = reader.determine_state(data, current)
+            if new != current:
+                on_state_change(current, new, data, 60, persistence, [notifier])
+                transitions.append((current, new))
+                current = new
+        reader.close()
+
+        assert transitions == [
+            (State.UNKNOWN, State.NORMAL),
+            (State.NORMAL, State.OUTAGE),
+            (State.OUTAGE, State.NORMAL),
+        ]
+        published = [c.args[1] for c in persistence.publish_state_change.call_args_list]
+        assert State.WEEKLY_TEST not in published
+        notifier.notify_state_change.assert_any_call(State.OUTAGE, State.NORMAL, data)
+
+    def test_outage_to_normal_records_duration(self):
+        """The persistence layer writes the outage duration on OUTAGE -> NORMAL."""
+        with patch("persistence_supabase.db") as db:
+            db.get.return_value = [{"generator_runtime_hours": 1.0, "generator_exercise_hours": 0.5}]
+            db.upsert.return_value = True
+            from persistence_supabase import SupabasePersistence
+            SupabasePersistence().publish_state_change(State.OUTAGE, State.NORMAL, _make_data(), 900)
+            status = db.upsert.call_args.args[1]
+            assert status["last_outage_duration_seconds"] == 900
+            assert status["exercise_schedule_check_needed"] is True
+            assert "last_exercise_at" not in status

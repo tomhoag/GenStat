@@ -208,3 +208,191 @@ class TestAlertCategories:
         client.post.return_value = MagicMock(status_code=200, headers={})
         with patch.object(notifier, "_get_jwt", return_value="jwt"):
             assert notifier._send("t", "m") is True
+
+
+class TestReliableDelivery:
+    """#2: report failures instead of dropping or crashing."""
+
+    @pytest.mark.parametrize("old,new", [
+        (State.NORMAL, State.OUTAGE),
+        (State.NORMAL, State.CRITICAL),
+        (State.OUTAGE, State.NORMAL),
+    ])
+    def test_state_change_returns_send_result(self, old, new):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send", return_value=False):
+            assert notifier.notify_state_change(old, new, _make_data()) is False
+
+    def test_no_alert_needed_returns_true(self):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send") as mock_send:
+            assert notifier.notify_state_change(State.NORMAL, State.WEEKLY_TEST, _make_data()) is True
+            mock_send.assert_not_called()
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    def test_signing_error_returns_false_instead_of_raising(self):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64]
+        with patch.object(notifier, "_get_jwt", side_effect=FileNotFoundError("AuthKey_X.p8")):
+            assert notifier._send("t", "m") is False
+
+    def test_expiration_is_24_hours(self):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_get_jwt", return_value="jwt"), \
+             patch("notifier_apns.time.time", return_value=1_000_000):
+            headers = notifier._build_headers()
+        assert headers["apns-expiration"] == str(1_000_000 + 24 * 3600)
+
+    def test_late_alert_says_when_it_happened(self):
+        from datetime import datetime, timedelta, timezone
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send", return_value=True) as mock_send:
+            notifier.notify_state_change(
+                State.NORMAL, State.OUTAGE, _make_data(0, 240),
+                occurred_at=datetime.now(timezone.utc) - timedelta(minutes=30),
+            )
+        assert "(This happened at" in mock_send.call_args[0][1]
+
+    def test_prompt_retry_has_no_late_note(self):
+        from datetime import datetime, timezone
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send", return_value=True) as mock_send:
+            notifier.notify_state_change(
+                State.NORMAL, State.OUTAGE, _make_data(0, 240),
+                occurred_at=datetime.now(timezone.utc),
+            )
+        assert "happened" not in mock_send.call_args[0][1]
+
+
+def _client_returning(mock_client_cls, *responses):
+    client = mock_client_cls.return_value.__enter__.return_value
+    client.post.side_effect = list(responses)
+    return client
+
+
+def _resp(status, reason=None):
+    resp = MagicMock(status_code=status, headers={}, text=reason or "")
+    resp.json.return_value = {"reason": reason} if reason else {}
+    return resp
+
+
+class TestReviewFixes:
+    """Fixes from the PR #9 review."""
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    def test_token_fetch_failure_is_a_failed_delivery(self):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = None
+        assert notifier._send("t", "m", category="state_changes") is False
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    def test_state_change_kept_for_retry_when_tokens_unavailable(self):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = None
+        assert notifier.notify_state_change(State.NORMAL, State.OUTAGE, _make_data(0, 240)) is False
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    def test_exercise_reminder_fails_when_tokens_unavailable(self):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = None
+        assert notifier.notify_exercise_overdue(9) is False
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    def test_stale_alert_does_not_send_when_tokens_unavailable(self):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = None
+        with patch("notifier_apns.httpx.Client") as client_cls:
+            notifier.notify_stale(20)
+            client_cls.assert_not_called()
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    def test_no_devices_is_still_success(self):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = []
+        assert notifier._send("t", "m", delivered_to=set()) is True
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    @patch("notifier_apns.httpx.Client")
+    def test_partial_delivery_is_not_success_when_tracking(self, mock_client_cls):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64, "b" * 64]
+        _client_returning(mock_client_cls, _resp(200), _resp(503))
+        delivered = set()
+        with patch.object(notifier, "_get_jwt", return_value="jwt"):
+            assert notifier._send("t", "m", delivered_to=delivered) is False
+        assert delivered == {"a" * 64}
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    @patch("notifier_apns.httpx.Client")
+    def test_retry_skips_phones_that_already_have_it(self, mock_client_cls):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64, "b" * 64]
+        client = _client_returning(mock_client_cls, _resp(200))
+        delivered = {"a" * 64}
+        with patch.object(notifier, "_get_jwt", return_value="jwt"):
+            assert notifier._send("t", "m", delivered_to=delivered) is True
+        assert client.post.call_count == 1
+        assert client.post.call_args[0][0].endswith("b" * 64)
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    @patch("notifier_apns.httpx.Client")
+    def test_everyone_already_has_it(self, mock_client_cls):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64]
+        assert notifier._send("t", "m", delivered_to={"a" * 64}) is True
+        mock_client_cls.assert_not_called()
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    @patch("notifier_apns.httpx.Client")
+    def test_bad_token_does_not_block_delivery(self, mock_client_cls):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64, "b" * 64]
+        _client_returning(mock_client_cls, _resp(200), _resp(400, "BadDeviceToken"))
+        with patch.object(notifier, "_get_jwt", return_value="jwt"):
+            assert notifier._send("t", "m", delivered_to=set()) is True
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    @patch("notifier_apns.httpx.Client")
+    def test_auth_error_is_retried(self, mock_client_cls):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64]
+        _client_returning(mock_client_cls, _resp(403, "InvalidProviderToken"))
+        with patch.object(notifier, "_get_jwt", return_value="jwt"):
+            assert notifier._send("t", "m", delivered_to=set()) is False
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    @patch("notifier_apns.httpx.Client")
+    def test_untracked_send_succeeds_once_any_phone_has_it(self, mock_client_cls):
+        # Without per-phone tracking a retry would repeat it to everyone.
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64, "b" * 64]
+        _client_returning(mock_client_cls, _resp(200), _resp(503))
+        with patch.object(notifier, "_get_jwt", return_value="jwt"):
+            assert notifier._send("t", "m") is True
+
+    def test_state_change_passes_tracking_through(self):
+        notifier = _make_notifier()
+        delivered = set()
+        with patch.object(notifier, "_send", return_value=True) as send:
+            notifier.notify_state_change(State.NORMAL, State.OUTAGE, _make_data(0, 240), delivered_to=delivered)
+        assert send.call_args.kwargs["delivered_to"] is delivered
+
+
+class TestStaleAndRecovered:
+
+    def test_notify_stale_returns_send_result(self):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send", return_value=False):
+            assert notifier.notify_stale(20) is False
+
+    @pytest.mark.parametrize("minutes,text", [
+        (1, "1 minute"), (45, "45 minutes"), (60, "1 hour"), (135, "2 hours 15 min"),
+    ])
+    def test_back_online_message(self, minutes, text):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send", return_value=True) as mock_send:
+            assert notifier.notify_recovered(minutes) is True
+        title, body = mock_send.call_args[0][:2]
+        assert title == "GenStat Back Online"
+        assert body.endswith(f"after {text}.")
+        assert mock_send.call_args[1].get("category") is None

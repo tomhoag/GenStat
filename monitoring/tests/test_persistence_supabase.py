@@ -222,8 +222,15 @@ class TestGetCurrentRuntimeHours:
         assert exercise == 10.25
 
     @patch("persistence_supabase.db")
-    def test_returns_zeros_when_no_rows(self, mock_db):
+    def test_returns_none_when_fetch_fails(self, mock_db):
+        """A failed fetch must not look like real zero totals (#4)."""
         mock_db.get.return_value = None
+        p = SupabasePersistence()
+        assert p._get_current_runtime_hours() is None
+
+    @patch("persistence_supabase.db")
+    def test_returns_zeros_when_no_rows(self, mock_db):
+        mock_db.get.return_value = []
         p = SupabasePersistence()
         runtime, exercise = p._get_current_runtime_hours()
         assert runtime == 0.0
@@ -238,3 +245,89 @@ class TestGetCurrentRuntimeHours:
         runtime, exercise = p._get_current_runtime_hours()
         assert runtime == 0.0
         assert exercise == 0.0
+
+
+class TestRuntimeHoursNotReset:
+    """A failed read or write must not overwrite or lose the totals (#4)."""
+
+    TOTALS = [{"generator_runtime_hours": 100.0, "generator_exercise_hours": 20.0}]
+
+    @patch("persistence_supabase.db")
+    def test_failed_read_does_not_overwrite_totals(self, mock_db):
+        mock_db.get.return_value = None
+        mock_db.upsert.return_value = True
+        p = SupabasePersistence()
+        p.publish_state_change(State.OUTAGE, State.NORMAL, _make_data(), 1800)
+        status = mock_db.upsert.call_args[0][1]
+        assert "generator_runtime_hours" not in status
+        assert "generator_exercise_hours" not in status
+        assert status["current_state"] == "normal"
+
+    @patch("persistence_supabase.db")
+    def test_pending_hours_added_on_next_poll(self, mock_db):
+        mock_db.get.return_value = None
+        mock_db.upsert.return_value = True
+        p = SupabasePersistence()
+        p.publish_state_change(State.WEEKLY_TEST, State.NORMAL, _make_data(), 1800)
+
+        mock_db.get.return_value = self.TOTALS
+        p.retry_pending_status()
+        written = mock_db.upsert.call_args[0][1]
+        assert written == {"id": 1, "generator_runtime_hours": 100.5, "generator_exercise_hours": 20.5}
+
+        mock_db.upsert.reset_mock()
+        p.retry_pending_status()
+        mock_db.upsert.assert_not_called()
+
+    @patch("persistence_supabase.db")
+    def test_pending_hours_join_next_run(self, mock_db):
+        mock_db.get.return_value = None
+        mock_db.upsert.return_value = True
+        p = SupabasePersistence()
+        p.publish_state_change(State.OUTAGE, State.NORMAL, _make_data(), 3600)
+
+        mock_db.get.return_value = self.TOTALS
+        p.publish_state_change(State.WEEKLY_TEST, State.NORMAL, _make_data(), 1800)
+        status = mock_db.upsert.call_args[0][1]
+        assert status["generator_runtime_hours"] == 101.5
+        assert status["generator_exercise_hours"] == 20.5
+
+    @patch("persistence_supabase.db")
+    def test_pending_hours_survive_restart(self, mock_db, tmp_path):
+        path = str(tmp_path / "hours.json")
+        mock_db.get.return_value = None
+        mock_db.upsert.return_value = True
+        SupabasePersistence(path).publish_state_change(State.OUTAGE, State.NORMAL, _make_data(), 3600)
+
+        restarted = SupabasePersistence(path)
+        mock_db.get.return_value = self.TOTALS
+        restarted.retry_pending_status()
+        assert mock_db.upsert.call_args[0][1]["generator_runtime_hours"] == 101.0
+
+    @patch("persistence_supabase.db")
+    def test_failed_write_keeps_hours_without_double_counting(self, mock_db):
+        mock_db.get.return_value = self.TOTALS
+        mock_db.upsert.return_value = False
+        p = SupabasePersistence()
+        p.publish_state_change(State.OUTAGE, State.NORMAL, _make_data(), 3600)
+        assert p._pending_hours["runtime"] == 1.0
+
+        mock_db.upsert.return_value = True
+        p.retry_pending_status()   # dirty status (with 101.0) written, pending cleared
+        assert mock_db.upsert.call_args[0][1]["generator_runtime_hours"] == 101.0
+        mock_db.upsert.reset_mock()
+        p.retry_pending_status()
+        mock_db.upsert.assert_not_called()
+
+    @patch("persistence_supabase.db")
+    def test_pending_file_removed_once_written(self, mock_db, tmp_path):
+        import os
+        path = str(tmp_path / "hours.json")
+        mock_db.get.return_value = None
+        mock_db.upsert.return_value = True
+        p = SupabasePersistence(path)
+        p.publish_state_change(State.OUTAGE, State.NORMAL, _make_data(), 3600)
+        assert os.path.exists(path)
+        mock_db.get.return_value = self.TOTALS
+        p.retry_pending_status()
+        assert not os.path.exists(path)

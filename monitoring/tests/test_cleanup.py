@@ -175,3 +175,35 @@ class TestReviewFixes:
         import generator_monitor
         assert "30 seconds" not in generator_monitor.__doc__
         assert "once a minute" in generator_monitor.__doc__
+
+
+class TestRejectedTokensAfterMerge:
+    """#2 + #6: a rejected token only stops blocking an alert once another
+    device has it; if every device rejects it, the alert stays queued."""
+
+    def _send(self, responses, delivered_to):
+        from unittest.mock import MagicMock, patch
+        notifier = APNsNotifier(MagicMock())
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64, "b" * 64][:len(responses)]
+        with patch("notifier_apns.APNS_ENABLED", True), \
+             patch("notifier_apns.httpx.Client") as client_cls, \
+             patch.object(notifier, "_get_jwt", return_value="jwt"):
+            client_cls.return_value.__enter__.return_value.post.side_effect = responses
+            return notifier, notifier._send("t", "m", delivered_to=delivered_to)
+
+    def test_all_rejected_stays_queued(self):
+        notifier, ok = self._send([_resp(400, "BadDeviceToken"), _resp(400, "BadDeviceToken")], set())
+        assert ok is False
+        notifier._persistence.mark_token_inactive.assert_not_called()
+
+    def test_rejected_after_earlier_delivery_is_done(self):
+        # phone a got it on an earlier attempt; b is now rejected as bad.
+        from unittest.mock import MagicMock, patch
+        notifier = APNsNotifier(MagicMock())
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64, "b" * 64]
+        with patch("notifier_apns.APNS_ENABLED", True), \
+             patch("notifier_apns.httpx.Client") as client_cls, \
+             patch.object(notifier, "_get_jwt", return_value="jwt"):
+            client_cls.return_value.__enter__.return_value.post.side_effect = [_resp(400, "BadDeviceToken")]
+            assert notifier._send("t", "m", delivered_to={"a" * 64}) is True
+        notifier._persistence.mark_token_inactive.assert_called_once_with("b" * 64)
