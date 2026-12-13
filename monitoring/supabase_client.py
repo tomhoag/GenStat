@@ -14,7 +14,7 @@ from urllib.parse import quote
 
 import httpx
 
-from config_secrets import config, require_secret
+from config_secrets import config, optional_secret, require_secret
 
 log = logging.getLogger(__name__)
 
@@ -22,7 +22,32 @@ log = logging.getLogger(__name__)
 # ── Configuration ─────────────────────────────────────────────────────────────
 
 SUPABASE_URL = require_secret("SUPABASE_URL")
-SUPABASE_KEY = require_secret("SUPABASE_KEY")
+
+
+def choose_api_key(secret_key: str | None, publishable_key: str) -> tuple[str, bool]:
+    """The key the monitor should use, and whether it's the secret key.
+
+    The monitor writes generator_status, generator_events and device_tokens,
+    which the anon (publishable) key can't do once anon access is restricted
+    (supabase/migrations/20261213_2_restrict_anon.sql). Until a secret key is
+    configured, fall back to the publishable key so nothing breaks.
+    """
+    if secret_key:
+        return secret_key, True
+    return publishable_key, False
+
+
+SUPABASE_KEY, USING_SECRET_KEY = choose_api_key(
+    optional_secret("SUPABASE_SECRET_KEY"), require_secret("SUPABASE_KEY")
+)
+if USING_SECRET_KEY:
+    log.info("Supabase: using the secret key")
+else:
+    log.warning(
+        "Supabase: SUPABASE_SECRET_KEY not set in monitoring/monitor_secrets.conf — "
+        "using the publishable key. Writes will fail once anon access is restricted."
+    )
+
 SUPABASE_HEADERS = {
     "apikey"        : SUPABASE_KEY,
     "Content-Type"  : "application/json",

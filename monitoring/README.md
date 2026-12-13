@@ -286,7 +286,7 @@ To upgrade an install whose plist still points at `genstat.log`:
    ```
 4. Restart the daemon if step 2 didn't already.
 
-At startup the monitor logs a warning for `Secrets.xcconfig`, the APNs key or `monitoring/monitor_secrets.conf` (the Supabase secret key, once PR #13 is in) if other users can read them. The log no longer contains full device tokens, because httpx's per-request INFO lines are switched off.
+At startup the monitor logs a warning for `Secrets.xcconfig`, the APNs key or `monitoring/monitor_secrets.conf` (the Supabase secret key) if other users can read them. The log no longer contains full device tokens, because httpx's per-request INFO lines are switched off.
 
 To restart after a code change, always use `launchctl kickstart -k` rather than manually `kill`-ing and re-launching the process by hand — a manually started process and the daemon's own respawned copy can end up running simultaneously and fighting over the serial port (`"device reports readiness to read but returned no data (device disconnected or multiple access on port?)"` in the log is the symptom).
 
@@ -366,7 +366,17 @@ retry_delay = 2
 - **`monitor.exercise_reminder_hour`** — the local hour (0–23) from which the daily reminder can be sent. Default 10.
 - **`apns.key_id`** / **`apns.team_id`** — the APNs Auth Key and the Apple Developer team it belongs to. They must be the same team that signs the app: currently Off By One Studio LLC, `U8CJZMVND9`, with key `2YAF9CJDHJ`. The key file `AuthKey_<key_id>.p8` goes in the project root. See the [root README](../README.md#3-apple-developer-team-and-push-key).
 
-Credentials (Supabase URL and API key) are stored separately in `Secrets.xcconfig` in the project root — see the [root README](../README.md#setup) for details.
+Credentials (Supabase URL and publishable key) are stored separately in `Secrets.xcconfig` in the project root — see the [root README](../README.md#setup) for details.
+
+The monitor also needs a Supabase **secret key**, because the publishable key can't write tables or read device tokens. Create one in the Supabase dashboard (Project Settings → API Keys → Secret keys), then on the monitoring host:
+
+```bash
+cp monitoring/monitor_secrets.conf.template monitoring/monitor_secrets.conf
+# set SUPABASE_SECRET_KEY = sb_secret_...
+chmod 600 monitoring/monitor_secrets.conf
+```
+
+`monitor_secrets.conf` is gitignored and lives only on the monitoring host — never put the secret key in `Secrets.xcconfig`, the app or the widget. At startup the log says `Supabase: using the secret key`; if it warns that it's falling back to the publishable key, the file is missing or still has the placeholder.
 
 ---
 
@@ -422,6 +432,7 @@ monitoring/
 ├── generator_monitor.py        # Orchestrator: CLI, main loop, state machine, staleness watchdog
 ├── interfaces.py               # ABCs + shared types (State, TransferSwitchData)
 ├── config_secrets.py           # Configuration and secrets loading
+├── monitor_secrets.conf.template # Copy to monitor_secrets.conf and add the Supabase secret key
 ├── monitor.conf                # Operational settings (serial, APNs, network, staleness, exercise reminder)
 ├── supabase_client.py          # Shared Supabase HTTP client with retry logic
 ├── transfer_switch.py          # Kohler RDT reader, mock reader, serial parsing
@@ -476,7 +487,8 @@ Each notifier implements its own policy for which transitions warrant a notifica
 
 **`config_secrets.py`** loads two configuration sources:
 - `monitor.conf` — operational settings (serial port, APNs, network retry parameters, staleness threshold, exercise reminder)
-- `Secrets.xcconfig` — credentials for Supabase (gitignored)
+- `Secrets.xcconfig` — Supabase URL and publishable key (gitignored)
+- `monitor_secrets.conf` — the Supabase secret key, monitoring host only (gitignored)
 
 **`exercise_reminder.py`** holds the `ExerciseReminder` class: it decides when the daily overdue push is due, saves the last-sent date to `exercise_reminder_state.json` with an atomic write, and clears that state when an exercise is seen. It also provides `parse_timestamp()`, which reads Supabase `timestamptz` strings on Python versions before 3.11.
 

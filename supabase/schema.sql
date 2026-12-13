@@ -1,6 +1,19 @@
 -- GenStat Supabase Schema
--- Run this in the Supabase SQL Editor to create all tables and RLS policies.
--- Safe to re-run: uses IF NOT EXISTS and CREATE OR REPLACE throughout.
+-- Run this in the Supabase SQL Editor to create all tables, functions and
+-- RLS policies for a NEW project.
+--
+-- EXISTING project: don't run this whole file. Apply the files in
+-- supabase/migrations/ in order, following the notes at the top of each.
+-- In particular, 20261213_2_restrict_anon.sql removes anon write access
+-- and must wait until the monitor uses the secret key and the app uses the
+-- functions below (issue #3).
+--
+-- Access model:
+--   - anon (publishable key: app, widget, Scriptable): read generator_status
+--     and generator_events; everything else goes through the SECURITY
+--     DEFINER functions below.
+--   - The monitoring service uses the secret key (monitoring/
+--     monitor_secrets.conf), which bypasses RLS.
 
 -- ── Tables ──────────────────────────────────────────────────────────────────
 
@@ -47,24 +60,127 @@ CREATE TABLE IF NOT EXISTS device_tokens (
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
 
+-- ── Grants ──────────────────────────────────────────────────────────────────
+-- Since October 30, 2026, Supabase no longer grants the API roles access to
+-- new tables in public automatically (github.com/orgs/supabase/discussions/45329).
+-- Without these lines a fresh project's tables exist but the app, widget and
+-- monitor get "permission denied" (42501). Grants decide whether a role can
+-- touch a table at all; the RLS policies below decide which rows.
+--
+--   anon:         read status and events only (app, widget, Scriptable).
+--   service_role: the monitor's secret key. It bypasses RLS but still needs
+--                 table privileges, and sequence use for the identity columns.
+--   authenticated: nothing; GenStat has no signed-in users.
+-- Existing projects already have grants from before the change; there,
+-- 20261213_2_restrict_anon.sql narrows anon's.
+
+GRANT SELECT ON generator_status, generator_events TO anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON generator_status, generator_events, device_tokens TO service_role;
+GRANT USAGE, SELECT ON SEQUENCE generator_events_id_seq, device_tokens_id_seq TO service_role;
+
 -- ── Row Level Security ──────────────────────────────────────────────────────
 
 ALTER TABLE generator_status ENABLE ROW LEVEL SECURITY;
 ALTER TABLE generator_events ENABLE ROW LEVEL SECURITY;
 ALTER TABLE device_tokens    ENABLE ROW LEVEL SECURITY;
 
--- generator_status: anon can read and write (monitoring service uses anon key)
-CREATE POLICY "Allow anonymous read"  ON generator_status FOR SELECT TO anon USING (true);
-CREATE POLICY "Allow anonymous write" ON generator_status FOR ALL    TO anon USING (true) WITH CHECK (true);
+-- generator_status, generator_events: anon can read only. The monitoring
+-- service writes them with the secret key, which bypasses RLS.
+DROP POLICY IF EXISTS "Allow anonymous read" ON generator_status;
+DROP POLICY IF EXISTS "Allow anonymous read" ON generator_events;
+CREATE POLICY "Allow anonymous read" ON generator_status FOR SELECT TO anon USING (true);
+CREATE POLICY "Allow anonymous read" ON generator_events FOR SELECT TO anon USING (true);
+REVOKE INSERT, UPDATE, DELETE, TRUNCATE ON generator_status, generator_events FROM anon;
 
--- generator_events: anon can read and insert
-CREATE POLICY "Allow anonymous read"   ON generator_events FOR SELECT TO anon USING (true);
-CREATE POLICY "Allow anonymous insert" ON generator_events FOR INSERT TO anon WITH CHECK (true);
+-- device_tokens: no anon policies (RLS denies everything). The app
+-- registers its token and saves its switches through the functions below.
+REVOKE ALL ON device_tokens FROM anon;
 
--- device_tokens: anon can read, insert, and update (for marking tokens inactive)
-CREATE POLICY "Allow anonymous read"   ON device_tokens FOR SELECT TO anon USING (true);
-CREATE POLICY "Allow anonymous insert" ON device_tokens FOR INSERT TO anon WITH CHECK (true);
-CREATE POLICY "Allow anonymous update" ON device_tokens FOR UPDATE TO anon USING (true) WITH CHECK (true);
+-- ── App functions ───────────────────────────────────────────────────────────
+-- The app's only writes (same as supabase/migrations/20261213_1_add_app_functions.sql).
+
+-- Register (or re-activate) this device's APNs token.
+CREATE OR REPLACE FUNCTION public.register_device_token(p_token text, p_platform text DEFAULT 'ios')
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    IF p_token IS NULL OR p_token !~ '^[0-9a-f]{64,200}$' THEN
+        RAISE EXCEPTION 'invalid device token' USING ERRCODE = '22023';
+    END IF;
+    INSERT INTO device_tokens (token, platform, active)
+    VALUES (p_token, coalesce(p_platform, 'ios'), true)
+    ON CONFLICT (token) DO UPDATE
+        SET active = true, platform = excluded.platform, updated_at = now();
+END;
+$$;
+
+-- Save this device's notification switches (app Settings sheet).
+CREATE OR REPLACE FUNCTION public.set_notification_preferences(
+    p_token text,
+    p_notify_state_changes boolean,
+    p_notify_exercise_overdue boolean
+)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+    IF p_notify_state_changes IS NULL OR p_notify_exercise_overdue IS NULL THEN
+        RAISE EXCEPTION 'preferences must not be null' USING ERRCODE = '22023';
+    END IF;
+    UPDATE device_tokens
+       SET notify_state_changes = p_notify_state_changes,
+           notify_exercise_overdue = p_notify_exercise_overdue,
+           updated_at = now()
+     WHERE token = p_token;
+END;
+$$;
+
+-- "Dismiss Exercise Reminder" in the app.
+CREATE OR REPLACE FUNCTION public.clear_exercise_schedule_check()
+RETURNS void
+LANGUAGE sql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+    UPDATE generator_status SET exercise_schedule_check_needed = false WHERE id = 1;
+$$;
+
+-- "Mark Service Complete" in the app. The hours must be within the
+-- generator's current runtime, so the function can't be used to push the
+-- next service far into the future.
+CREATE OR REPLACE FUNCTION public.log_service_completed(p_hours real)
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+    v_runtime real;
+BEGIN
+    SELECT coalesce(generator_runtime_hours, 0) INTO v_runtime FROM generator_status WHERE id = 1;
+    IF p_hours IS NULL OR p_hours < 0 OR p_hours > v_runtime + 1 THEN
+        RAISE EXCEPTION 'service hours out of range' USING ERRCODE = '22023';
+    END IF;
+    UPDATE generator_status
+       SET last_service_hours = p_hours, service_check_needed = false
+     WHERE id = 1;
+END;
+$$;
+
+-- Only the API roles may call them.
+REVOKE ALL ON FUNCTION public.register_device_token(text, text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.set_notification_preferences(text, boolean, boolean) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.clear_exercise_schedule_check() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.log_service_completed(real) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.register_device_token(text, text) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.set_notification_preferences(text, boolean, boolean) TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.clear_exercise_schedule_check() TO anon, authenticated;
+GRANT EXECUTE ON FUNCTION public.log_service_completed(real) TO anon, authenticated;
 
 -- ── Migrations (safe to re-run) ───────────────────────────────────────────
 

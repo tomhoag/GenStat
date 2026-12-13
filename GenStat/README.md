@@ -98,7 +98,7 @@ SettingsView toggle
 NotificationSettings      @Observable — saves to UserDefaults, then queues a save
        │
        ▼
-SupabaseService           PATCH device_tokens?token=eq.<this device's token>
+SupabaseService           POST /rest/v1/rpc/set_notification_preferences
        │
        ▼
 Monitoring host           sends each push only to devices with that column true
@@ -109,6 +109,7 @@ Monitoring host           sends each push only to devices with that column true
 - **Failed saves** — a save that fails is marked unsynced, shown in red under the switches, and retried when the Settings sheet next opens or the app re-registers for notifications. Saves run one at a time and each sends the current values, so the last save always matches what the switches show.
 - **Always sent** — "GenStat Not Responding" (the monitor's staleness alert) and the monitor's `--test-push` ignore the switches.
 - Both columns default to `true`, so a device that has never opened Settings gets every alert.
+- **Writes go through functions** — the app can't write any table directly. Registering a token, saving the switches, clearing the schedule check and logging a service all call `SECURITY DEFINER` functions (`SupabaseService.RPC`), which check their inputs and touch only the row they're for.
 
 #### Remind me to reset at 12:30
 
@@ -143,7 +144,7 @@ The PDFs live in the repo-root `Manuals/` folder, which is added to the GenStat 
 - iOS 26.2 or later
 - Xcode 26.3 or later
 - Swift 6.0
-- A Supabase project with the tables described in the [root README](../README.md#database-schema) and RLS policies enabling anonymous `SELECT` access, and anonymous `UPDATE` on `device_tokens` (used for the notification switches)
+- A Supabase project with the tables described in the [root README](../README.md#database-schema) and its access model applied: anonymous `SELECT` on `generator_status` and `generator_events`, and the four app functions in `supabase/migrations/20261213_1_add_app_functions.sql`
 - Membership in the Off By One Studio LLC Apple Developer team for device builds
 
 ---

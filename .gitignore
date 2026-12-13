@@ -16,6 +16,7 @@ xcuserdata/
 
 # Secrets
 Secrets.xcconfig
+monitoring/monitor_secrets.conf
 *.p8
 
 # Supabase local
