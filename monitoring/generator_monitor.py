@@ -65,6 +65,7 @@ from transfer_switch import KohlerRDTReader, MockKohlerReader, MOCK_SCENARIOS
 from persistence_supabase import SupabasePersistence
 from notifier_apns import APNsNotifier
 from exercise_reminder import ExerciseReminder, parse_timestamp
+from alert_queue import PendingAlerts, item_data
 from stale_alert import StaleAlertState
 
 
@@ -105,19 +106,86 @@ EXERCISE_REMINDER_STATE_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "exercise_reminder_state.json"
 )
 
+# State-change alerts that haven't been delivered yet survive restarts here.
+PENDING_ALERTS_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "pending_alerts.json"
+)
+
 
 # ── State change handler ────────────────────────────────────────────────────
 
 def on_state_change(old_state: State, new_state: State, data: TransferSwitchData,
                     duration_seconds: int, persistence: PersistenceBackend,
-                    notifiers: list[Notifier]) -> None:
-    """Called whenever the system state changes."""
+                    notifiers: list[Notifier], alerts: PendingAlerts | None = None) -> None:
+    """Called whenever the system state changes.
+
+    With an alert queue, each notifier's alert is queued (and saved) before
+    it is sent, so a failed or interrupted push is retried later by
+    deliver_pending_alerts() instead of lost.
+    """
     log.info(f"State change: {old_state.value} → {new_state.value} (was in {old_state.value} for {duration_seconds}s)")
 
     persistence.publish_state_change(old_state, new_state, data, duration_seconds)
 
+    if alerts is None:
+        for notifier in notifiers:
+            _notify(notifier, old_state, new_state, data)
+        return
+
+    now = datetime.now(timezone.utc)
     for notifier in notifiers:
-        notifier.notify_state_change(old_state, new_state, data)
+        alerts.add(type(notifier).__name__, old_state, new_state, data, now)
+    deliver_pending_alerts(alerts, notifiers, now)
+
+
+def _notify(notifier: Notifier, old_state: State, new_state: State,
+            data: TransferSwitchData, occurred_at: datetime | None = None,
+            delivered_to: set[str] | None = None) -> bool:
+    """Call a notifier, treating any exception as a failed delivery."""
+    kwargs = {}
+    if occurred_at is not None:
+        kwargs["occurred_at"] = occurred_at
+    if delivered_to is not None:
+        kwargs["delivered_to"] = delivered_to
+    try:
+        return notifier.notify_state_change(old_state, new_state, data, **kwargs)
+    except Exception:
+        log.exception(f"{type(notifier).__name__} failed on {old_state.value} → {new_state.value}")
+        return False
+
+
+def deliver_pending_alerts(alerts: PendingAlerts, notifiers: list[Notifier], now: datetime) -> None:
+    """Try queued alerts, oldest first per notifier; keep the ones that still fail.
+
+    If an alert fails, the newer ones for that notifier wait behind it, so
+    they never arrive out of order.
+    """
+    by_name = {type(n).__name__: n for n in notifiers}
+    for name, items in alerts.due_by_notifier(now).items():
+        notifier = by_name.get(name)
+        if notifier is None:
+            log.warning(f"No notifier {name} for {len(items)} queued alert(s) — dropping them")
+            for item in items:
+                alerts.delivered(item)
+            continue
+        for index, item in enumerate(items):
+            occurred_at = datetime.fromisoformat(item["occurred_at"])
+            delivered_to = set(item.get("delivered_to", []))
+            ok = _notify(notifier, State(item["old_state"]), State(item["new_state"]),
+                         item_data(item), occurred_at=occurred_at, delivered_to=delivered_to)
+            alerts.record_devices(item, delivered_to)
+            if ok:
+                alerts.delivered(item)
+                continue
+            alerts.failed(item, now)
+            waiting = items[index + 1:]
+            alerts.hold_behind(waiting, item)
+            log.warning(
+                f"{item['old_state']} → {item['new_state']} alert not delivered "
+                f"(attempt {item['attempts']}) — will retry"
+                + (f"; {len(waiting)} newer alert(s) waiting behind it" if waiting else "")
+            )
+            break
 
 
 # ── Staleness watchdog ──────────────────────────────────────────────────────
@@ -183,7 +251,17 @@ def check_exercise_reminder(reminder: ExerciseReminder, persistence: Persistence
         return
 
     log.warning(f"Generator has not exercised in {days} days — sending reminder")
-    if all(notifier.notify_exercise_overdue(days) for notifier in notifiers):
+
+    delivered_to = reminder.delivered_tokens(now)
+
+    def send(notifier: Notifier) -> bool:
+        try:
+            return notifier.notify_exercise_overdue(days, delivered_to=delivered_to)
+        except Exception:
+            log.exception(f"{type(notifier).__name__} failed sending the exercise reminder")
+            return False
+
+    if all([send(notifier) for notifier in notifiers]):
         reminder.mark_sent(now)
     else:
         log.warning("Overdue-exercise reminder not delivered — will retry in an hour")
@@ -259,6 +337,10 @@ def main() -> None:
         )
         load_last_exercise(reminder, persistence)
 
+    # Undelivered state-change alerts. Not used in mock mode, where the
+    # simulated transitions shouldn't be retried after the run.
+    alerts = None if args.mock else PendingAlerts(PENDING_ALERTS_PATH)
+
     # Staleness watchdog: tracks the last time we successfully parsed a
     # status block. Reset to "now" at startup so a monitor that comes up
     # with hardware already broken still gets a bounded grace period
@@ -300,13 +382,17 @@ def main() -> None:
 
             if new_state != current_state:
                 duration = int(time.time() - state_entered_at)
-                on_state_change(current_state, new_state, data, duration, persistence, notifiers)
+                on_state_change(current_state, new_state, data, duration, persistence,
+                                notifiers, alerts)
                 if new_state == State.WEEKLY_TEST and reminder is not None:
                     reminder.record_exercise(datetime.now(timezone.utc))
                 current_state = new_state
                 state_entered_at = time.time()
             else:
                 persistence.retry_pending_status()
+
+            if alerts is not None and len(alerts):
+                deliver_pending_alerts(alerts, notifiers, datetime.now(timezone.utc))
 
             # Only checked after a good read: with the serial link down the
             # monitor can't know whether the generator exercised, and the

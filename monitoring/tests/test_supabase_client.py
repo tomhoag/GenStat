@@ -157,7 +157,7 @@ class TestDeviceTokens:
 
     @patch("supabase_client.get")
     def test_get_device_tokens_fetch_failure_is_none(self, mock_get):
-        # A failed lookup must not look like "no devices" (#9 review).
+        # A failed lookup must not look like "no devices" (#2 review).
         mock_get.return_value = None
         assert db.get_device_tokens() is None
 
@@ -165,6 +165,11 @@ class TestDeviceTokens:
     def test_get_device_tokens_no_rows_is_empty_list(self, mock_get):
         mock_get.return_value = []
         assert db.get_device_tokens() == []
+
+    @patch("supabase_client.get")
+    def test_get_device_tokens_category_and_fallback_both_fail(self, mock_get):
+        mock_get.return_value = None
+        assert db.get_device_tokens("state_changes") is None
 
     @patch("supabase_client.patch")
     def test_mark_token_inactive(self, mock_patch):

@@ -69,6 +69,14 @@ When the system transitions between states, two things happen:
 
    These three are the "state change" alerts. Each phone can switch them off in the app; see [Per-device alert switches](#per-device-alert-switches).
 
+### Alert delivery and retries
+
+A state-change alert is written to `monitoring/pending_alerts.json` (gitignored) before the push is attempted, and removed only once every phone that should get it has it. The queue records which phones already have it, so a retry goes only to the ones still missing it; a token APNs rejects for good (expired, or not for this app) doesn't hold it up. If the push fails — network down, Supabase unreachable so the device tokens can't be fetched, an APNs error, or an unreadable signing key — it's retried after 1, 2, 4 and 8 minutes, then every 15 minutes, for up to 24 hours. Because the queue is on disk, an alert also survives a crash or restart that happens after the new state was saved to Supabase. A retried alert that goes out more than 2 minutes late ends with "(This happened at …)". Alerts go out in the order they happened: while an older one is still failing, newer ones wait behind it, so "Power Restored" can't arrive before the "Power Outage" it follows.
+
+APNs is asked to keep trying to reach a phone that's off or out of signal for 24 hours (`apns-expiration`), not 1.
+
+A `generator_events` insert that still fails after its in-call retries is queued in memory, with its original `created_at`, and retried on later polls, so the event log has no gaps. Up to 100 are kept; this queue doesn't survive a restart.
+
 ### Overdue-exercise reminder
 
 The Kohler RDT can clear its weekly exercise schedule after a transfer, so the monitor also checks that exercises keep happening:
@@ -79,7 +87,7 @@ The Kohler RDT can clear its weekly exercise schedule after a transfer, so the m
 - **Message** — "Generator Exercise Overdue: Generator has not exercised in N days".
 - **Restarts** — the date of the last reminder is saved in `monitoring/exercise_reminder_state.json` (gitignored, created at runtime), so a restart doesn't resend it the same day. Don't copy this file between hosts.
 - **Stopping** — reminders stop as soon as an exercise is seen, and the state file is cleared.
-- **Failed sends** — if no device accepts the push, it's retried an hour later rather than on every poll.
+- **Failed sends** — if a device that should get the push hasn't (or the device tokens couldn't be fetched), it's retried an hour later rather than on every poll, and the retry goes only to the devices still missing today's reminder.
 - **Not sent** — if no exercise has ever been recorded (the monitor can't tell "never" from "before monitoring began"), while the serial link is down (the monitor can't know whether the generator exercised; the staleness watchdog covers that), or in `--mock` mode.
 
 The policy lives in `exercise_reminder.py`; `generator_monitor.py` calls it after each good read.
@@ -200,6 +208,8 @@ Normal Position
     ├── notifier_apns.py
     ├── exercise_reminder.py    ← overdue-exercise reminder policy
     ├── exercise_reminder_state.json  ← created at runtime (git-ignored)
+    ├── alert_queue.py          ← undelivered state-change alerts, retried with backoff
+    ├── pending_alerts.json     ← created at runtime (git-ignored)
     └── tests/                  ← pytest test suite
 ```
 
@@ -424,7 +434,7 @@ Three abstract base classes define the contract between layers:
 - `get_last_exercise_at() → str | None` — stored time of the last exercise (has a default that returns `None`)
 
 **`Notifier`** — sends notifications on state transitions
-- `notify_state_change(old_state, new_state, data)`
+- `notify_state_change(old_state, new_state, data, occurred_at=None, delivered_to=None) → bool` — returns `False` if a device that should get the alert hasn't, so `generator_monitor` keeps it queued; `occurred_at` is passed on retries, and `delivered_to` is the queue's record of which devices already have it
 - `notify_stale(minutes_down) → bool` — sent by the staleness watchdog before it restarts the process (once per outage, then every `stale_reminder_hours`)
 - `notify_recovered(minutes_down) → bool` — "back online" after a stale alert
 - `notify_exercise_overdue(days) → bool` — the daily overdue-exercise reminder; returns `False` if no device accepted it, so the caller retries later

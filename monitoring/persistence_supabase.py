@@ -27,9 +27,13 @@ PENDING_HOURS_PATH = os.path.join(
 class SupabasePersistence(PersistenceBackend):
     """Stores state changes, events, and device tokens in Supabase."""
 
+    # Failed generator_events inserts kept for retry; oldest dropped beyond this.
+    MAX_PENDING_EVENTS = 100
+
     def __init__(self, pending_hours_path: str | None = None) -> None:
         self._status_dirty = False
         self._pending_status: dict[str, Any] | None = None
+        self._pending_events: list[dict[str, Any]] = []
         self._pending_status_has_hours = False
         self._pending_hours_path = pending_hours_path or PENDING_HOURS_PATH
         self._pending_hours = self._load_pending_hours()
@@ -38,15 +42,18 @@ class SupabasePersistence(PersistenceBackend):
                              data: TransferSwitchData, duration_seconds: int) -> None:
         now = datetime.now(timezone.utc).isoformat()
 
-        # Insert event record
+        # Insert event record. created_at is set here so a retried insert
+        # keeps the time of the transition, not the time of the retry.
         event = {
+            "created_at": now,
             "previous_state": old_state.value,
             "new_state": new_state.value,
             "utility_voltage": data.normal_voltage,
             "generator_voltage": data.emergency_voltage,
             "duration_seconds": duration_seconds,
         }
-        db.post("generator_events", event)
+        if not db.post("generator_events", event):
+            self._queue_event(event)
 
         # Build status update
         status: dict[str, Any] = {
@@ -91,7 +98,24 @@ class SupabasePersistence(PersistenceBackend):
             self._pending_status = status
             self._pending_status_has_hours = has_hours
 
+    def _queue_event(self, event: dict[str, Any]) -> None:
+        self._pending_events.append(event)
+        if len(self._pending_events) > self.MAX_PENDING_EVENTS:
+            dropped = self._pending_events.pop(0)
+            log.error(f"Event queue full — dropping event from {dropped['created_at']}")
+        log.warning(f"generator_events insert failed — {len(self._pending_events)} queued for retry")
+
+    def retry_pending_events(self) -> None:
+        """Retry failed generator_events inserts, oldest first; stop at the first failure."""
+        while self._pending_events:
+            if not db.post("generator_events", self._pending_events[0]):
+                log.warning(f"Event retry still failing — {len(self._pending_events)} queued")
+                return
+            self._pending_events.pop(0)
+            log.info("Queued generator_events insert succeeded")
+
     def retry_pending_status(self) -> None:
+        self.retry_pending_events()
         if not self._status_dirty or self._pending_status is None:
             self._flush_pending_hours()
             return

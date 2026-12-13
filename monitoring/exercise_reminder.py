@@ -94,6 +94,16 @@ class ExerciseReminder:
             return None
         return days
 
+    def delivered_tokens(self, now: datetime) -> set[str]:
+        """Devices that already have today's reminder, so an hourly retry
+        after a partial delivery only goes to the ones that don't. Kept in
+        memory; a new day starts a new set."""
+        today = now.date().isoformat()
+        if getattr(self, "_delivered_day", None) != today:
+            self._delivered_day = today
+            self._delivered_tokens: set[str] = set()
+        return self._delivered_tokens
+
     def mark_failed(self, now: datetime) -> None:
         """The push did not reach any device: try again in an hour, not every poll."""
         self._retry_after = now + timedelta(hours=1)
