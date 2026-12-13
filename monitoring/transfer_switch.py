@@ -390,7 +390,7 @@ class StatusBlockReader:
     "Exerciser Active" / "Test Mode Active" lines, which can come after the
     position line. So a block is only returned once it has ended: at the
     quiet gap after it (an empty read or blank line; the RDT sends a block
-    about every 30 seconds) or when the next "Code Version" header
+    about once a minute) or when the next "Code Version" header
     arrives. That header is kept for the next read, so no data is lost
     when blocks arrive back to back.
     """
