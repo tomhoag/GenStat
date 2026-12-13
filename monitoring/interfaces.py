@@ -61,8 +61,8 @@ class TransferSwitchReader(ABC):
         ...
 
     @abstractmethod
-    def determine_state(self, data: TransferSwitchData) -> State:
-        """Map parsed data to a State enum value."""
+    def determine_state(self, data: TransferSwitchData, previous: State = State.UNKNOWN) -> State:
+        """Map parsed data to a State, given the monitor's current state before this reading."""
         ...
 
     @abstractmethod
@@ -121,9 +121,16 @@ class Notifier(ABC):
         ...
 
     @abstractmethod
-    def notify_stale(self, minutes_since_last_read: int) -> None:
-        """Send notification that no successful serial read has happened in a while."""
+    def notify_stale(self, minutes_since_last_read: int) -> bool:
+        """Send notification that no successful serial read has happened in a while.
+
+        Return False if it couldn't be delivered.
+        """
         ...
+
+    def notify_recovered(self, minutes_down: int) -> bool:
+        """Send notification that serial reads are working again after an outage."""
+        return True
 
     def notify_exercise_overdue(self, days: int, delivered_to: "set[str] | None" = None) -> bool:
         """Send the daily overdue-exercise reminder. Return False if some device
