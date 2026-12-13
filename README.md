@@ -108,6 +108,8 @@ Create a [Supabase](https://supabase.com) project and set up the three tables de
 
 `schema.sql` is safe to re-run: on an existing database, its **Migrations** section adds any columns that are missing (such as the `device_tokens` notification switches), so re-run it after pulling schema changes.
 
+Changes to who can write what are shipped as ordered files in [`supabase/migrations/`](supabase/migrations/), because they have to be run in step with app and monitor deploys. Each file's header says what must be in place before it runs.
+
 > **Note:** Free-tier Supabase projects auto-pause after a period of no API activity, and a paused project's endpoint stops resolving until you un-pause it from the dashboard. Worth knowing if the monitoring service or app suddenly can't reach Supabase after a long period of inactivity.
 
 ### 3. Apple Developer team and push key
@@ -175,7 +177,7 @@ All monitoring data is stored in **Supabase** (hosted PostgreSQL with REST API).
 
 The two `notify_*` columns are set from the app's Settings sheet; the monitoring service only sends each kind of push to devices that have it switched on (see [monitoring/README.md](monitoring/README.md#per-device-alert-switches)).
 
-All tables use Row Level Security with policies allowing anonymous read access (for the iOS app and monitoring service) and anon-role write access (for the monitoring service and device token registration). The complete schema including indexes, triggers, and RLS policies is defined in [`supabase/schema.sql`](supabase/schema.sql).
+All tables use Row Level Security. The publishable (anon) key that ships in the app and the Scriptable widget can only read `generator_status` and `generator_events`; it can't write any table or read `device_tokens`. The app's writes go through four `SECURITY DEFINER` functions (register a device token, save its alert switches, clear the schedule check, log a service). The monitoring service uses a Supabase secret key, kept on the monitoring host in `monitoring/monitor_secrets.conf`, which bypasses RLS. The complete schema including indexes, triggers, and RLS policies is defined in [`supabase/schema.sql`](supabase/schema.sql).
 
 ---
 

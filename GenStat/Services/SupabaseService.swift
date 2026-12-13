@@ -87,7 +87,7 @@ struct SupabaseService {
 
     /// Performs an authenticated POST request against the Supabase REST API.
     /// - Parameters:
-    ///   - path: The API endpoint path (e.g. `/rest/v1/device_tokens`).
+    ///   - path: The API endpoint path (e.g. `/rest/v1/rpc/register_device_token`).
     ///   - body: The JSON body data to send.
     /// - Returns: The raw response data.
     /// - Throws: `URLError` if the URL is invalid or the server returns a non-2xx status.
@@ -101,7 +101,7 @@ struct SupabaseService {
         request.setValue(supabaseKey, forHTTPHeaderField: "apikey")
         request.setValue("Bearer \(supabaseKey)", forHTTPHeaderField: "Authorization")
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("resolution=merge-duplicates", forHTTPHeaderField: "Prefer")
+        request.setValue("return=minimal", forHTTPHeaderField: "Prefer")
         request.httpBody = body
         let (data, response) = try await URLSession.shared.data(for: request)
         guard let httpResponse = response as? HTTPURLResponse,
@@ -114,63 +114,80 @@ struct SupabaseService {
         return data
     }
 
-    /// Performs an authenticated PATCH request against the Supabase REST API.
-    /// - Parameters:
-    ///   - path: The API endpoint path with query filter (e.g. `/rest/v1/generator_status?id=eq.1`).
-    ///   - body: The JSON body data to send.
-    /// - Throws: `URLError` if the URL is invalid or the server returns a non-2xx status.
-    private static func patch(path: String, body: Data) async throws {
-        guard let url = URL(string: "\(supabaseURL)\(path)") else {
-            throw URLError(.badURL)
+    // MARK: - Writes (database functions)
+    //
+    // The publishable key can only read tables. Every write the app makes goes
+    // through a narrow SECURITY DEFINER function (see supabase/migrations/
+    // 20261213_1_add_app_functions.sql), called at /rest/v1/rpc/<name>.
+
+    /// A database function the app calls, with its JSON parameters.
+    enum RPC: Equatable {
+        case registerDeviceToken(token: String)
+        case setNotificationPreferences(token: String, stateChanges: Bool, exerciseOverdue: Bool)
+        case clearExerciseScheduleCheck
+        case logServiceCompleted(hours: Float)
+
+        /// The function name, used in the path `/rest/v1/rpc/<name>`.
+        var name: String {
+            switch self {
+            case .registerDeviceToken: "register_device_token"
+            case .setNotificationPreferences: "set_notification_preferences"
+            case .clearExerciseScheduleCheck: "clear_exercise_schedule_check"
+            case .logServiceCompleted: "log_service_completed"
+            }
         }
-        var request = URLRequest(url: url)
-        request.httpMethod = "PATCH"
-        request.setValue(supabaseKey, forHTTPHeaderField: "apikey")
-        request.setValue("Bearer \(supabaseKey)", forHTTPHeaderField: "Authorization")
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.setValue("return=minimal", forHTTPHeaderField: "Prefer")
-        request.httpBody = body
-        let (_, response) = try await URLSession.shared.data(for: request)
-        guard let httpResponse = response as? HTTPURLResponse,
-              (200...299).contains(httpResponse.statusCode) else {
-            let statusCode = (response as? HTTPURLResponse)?.statusCode ?? -1
-            throw URLError(.badServerResponse, userInfo: [
-                NSLocalizedDescriptionKey: "Server returned status \(statusCode)"
-            ])
+
+        /// The function's named arguments.
+        var parameters: [String: Any] {
+            switch self {
+            case .registerDeviceToken(let token):
+                ["p_token": token, "p_platform": "ios"]
+            case .setNotificationPreferences(let token, let stateChanges, let exerciseOverdue):
+                [
+                    "p_token": token,
+                    "p_notify_state_changes": stateChanges,
+                    "p_notify_exercise_overdue": exerciseOverdue
+                ]
+            case .clearExerciseScheduleCheck:
+                [:]
+            case .logServiceCompleted(let hours):
+                ["p_hours": hours]
+            }
+        }
+
+        var path: String { "/rest/v1/rpc/\(name)" }
+
+        static func == (lhs: RPC, rhs: RPC) -> Bool {
+            lhs.name == rhs.name
+                && NSDictionary(dictionary: lhs.parameters).isEqual(to: rhs.parameters)
         }
     }
 
-    /// Clears the exercise schedule check flag in the `generator_status` table.
+    /// Calls a database function.
+    /// - Throws: `URLError` on network or server failure.
+    static func call(_ rpc: RPC) async throws {
+        let body = try JSONSerialization.data(withJSONObject: rpc.parameters)
+        try await post(path: rpc.path, body: body)
+    }
+
+    /// Clears the exercise schedule check flag in `generator_status`.
     /// - Throws: `URLError` on network or server failure.
     static func clearExerciseScheduleCheck() async throws {
-        let payload: [String: Any] = ["exercise_schedule_check_needed": false]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        try await patch(path: "/rest/v1/generator_status?id=eq.1", body: body)
+        try await call(.clearExerciseScheduleCheck)
     }
 
-    /// Records a service completion by updating `last_service_hours` and clearing the check flag.
+    /// Records a service completion: sets `last_service_hours` and clears the check flag.
     /// - Parameter hours: The current runtime hours at the time of service.
     /// - Throws: `URLError` on network or server failure.
     static func logServiceCompleted(atHours hours: Float) async throws {
-        let payload: [String: Any] = [
-            "last_service_hours": hours,
-            "service_check_needed": false
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        try await patch(path: "/rest/v1/generator_status?id=eq.1", body: body)
+        try await call(.logServiceCompleted(hours: hours))
     }
 
-    /// Registers or updates the APNs device token in the `device_tokens` table.
+    /// Registers (or re-activates) this device's APNs token.
     /// - Parameter token: The hex-encoded device token string.
     /// - Throws: `URLError` on network or server failure.
     static func registerDeviceToken(_ token: String) async throws {
-        let payload: [String: Any] = [
-            "token": token,
-            "platform": "ios",
-            "active": true
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        try await post(path: "/rest/v1/device_tokens?on_conflict=token", body: body)
+        try await call(.registerDeviceToken(token: token))
     }
 
     /// Saves this device's notification switches on its `device_tokens` row.
@@ -186,13 +203,9 @@ struct SupabaseService {
         stateChanges: Bool,
         exerciseOverdue: Bool
     ) async throws {
-        let payload: [String: Any] = [
-            "notify_state_changes": stateChanges,
-            "notify_exercise_overdue": exerciseOverdue
-        ]
-        let body = try JSONSerialization.data(withJSONObject: payload)
-        let encodedToken = token.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? token
-        try await patch(path: "/rest/v1/device_tokens?token=eq.\(encodedToken)", body: body)
+        try await call(.setNotificationPreferences(
+            token: token, stateChanges: stateChanges, exerciseOverdue: exerciseOverdue
+        ))
     }
 
     /// Fetches the current generator status from the `generator_status` table.
