@@ -1,5 +1,7 @@
 """Tests for the monitor's Supabase key handling (#3)."""
 
+import os
+
 import config_secrets
 from config_secrets import load_secrets
 from supabase_client import choose_api_key
@@ -72,3 +74,41 @@ class TestSchemaAccessModel:
         assert sql.count("SECURITY DEFINER") == 4
         assert sql.count("SET search_path = public") == 4
         assert sql.count("FROM PUBLIC;") == 4
+
+
+class TestExplicitGrants:
+    """Supabase stopped auto-granting new public tables on 2026-10-30, so
+    a fresh schema.sql run must grant every role what it needs."""
+
+    def _schema(self):
+        root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+        with open(os.path.join(root, "supabase", "schema.sql")) as f:
+            return "\n".join(l for l in f.read().splitlines() if not l.lstrip().startswith("--"))
+
+    def test_anon_reads_status_and_events(self):
+        assert "GRANT SELECT ON generator_status, generator_events TO anon;" in self._schema()
+
+    def test_anon_gets_nothing_on_device_tokens(self):
+        sql = self._schema()
+        for line in sql.splitlines():
+            if line.startswith("GRANT") and "TO anon" in line:
+                assert "device_tokens" not in line
+
+    def test_service_role_can_write_every_table(self):
+        sql = self._schema()
+        assert ("GRANT SELECT, INSERT, UPDATE, DELETE ON generator_status, "
+                "generator_events, device_tokens TO service_role;") in sql
+        assert ("GRANT USAGE, SELECT ON SEQUENCE generator_events_id_seq, "
+                "device_tokens_id_seq TO service_role;") in sql
+
+    def test_grants_come_after_tables(self):
+        sql = self._schema()
+        assert sql.index("CREATE TABLE IF NOT EXISTS device_tokens") < sql.index("TO service_role;")
+
+    def test_every_function_is_executable_by_anon(self):
+        sql = self._schema()
+        for fn in ("register_device_token(text, text)",
+                   "set_notification_preferences(text, boolean, boolean)",
+                   "clear_exercise_schedule_check()",
+                   "log_service_completed(real)"):
+            assert f"GRANT EXECUTE ON FUNCTION public.{fn} TO anon, authenticated;" in sql

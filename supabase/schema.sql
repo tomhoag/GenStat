@@ -60,6 +60,24 @@ CREATE TABLE IF NOT EXISTS device_tokens (
     updated_at  timestamptz NOT NULL DEFAULT now()
 );
 
+-- ── Grants ──────────────────────────────────────────────────────────────────
+-- Since October 30, 2026, Supabase no longer grants the API roles access to
+-- new tables in public automatically (github.com/orgs/supabase/discussions/45329).
+-- Without these lines a fresh project's tables exist but the app, widget and
+-- monitor get "permission denied" (42501). Grants decide whether a role can
+-- touch a table at all; the RLS policies below decide which rows.
+--
+--   anon:         read status and events only (app, widget, Scriptable).
+--   service_role: the monitor's secret key. It bypasses RLS but still needs
+--                 table privileges, and sequence use for the identity columns.
+--   authenticated: nothing; GenStat has no signed-in users.
+-- Existing projects already have grants from before the change; there,
+-- 20261213_2_restrict_anon.sql narrows anon's.
+
+GRANT SELECT ON generator_status, generator_events TO anon;
+GRANT SELECT, INSERT, UPDATE, DELETE ON generator_status, generator_events, device_tokens TO service_role;
+GRANT USAGE, SELECT ON SEQUENCE generator_events_id_seq, device_tokens_id_seq TO service_role;
+
 -- ── Row Level Security ──────────────────────────────────────────────────────
 
 ALTER TABLE generator_status ENABLE ROW LEVEL SECURITY;
