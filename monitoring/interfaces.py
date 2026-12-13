@@ -60,8 +60,8 @@ class TransferSwitchReader(ABC):
         ...
 
     @abstractmethod
-    def determine_state(self, data: TransferSwitchData) -> State:
-        """Map parsed data to a State enum value."""
+    def determine_state(self, data: TransferSwitchData, previous: State = State.UNKNOWN) -> State:
+        """Map parsed data to a State, given the monitor's current state before this reading."""
         ...
 
     @abstractmethod
