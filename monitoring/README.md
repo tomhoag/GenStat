@@ -62,7 +62,7 @@ When the system transitions between states, two things happen:
 
 ### Alert delivery and retries
 
-A state-change alert is written to `monitoring/pending_alerts.json` (gitignored) before the push is attempted, and removed only once APNs accepts it for at least one device. If the push fails — network down, APNs error, or an unreadable signing key — it's retried after 1, 2, 4 and 8 minutes, then every 15 minutes, for up to 24 hours. Because the queue is on disk, an alert also survives a crash or restart that happens after the new state was saved to Supabase. A retried alert that goes out more than 2 minutes late ends with "(This happened at …)".
+A state-change alert is written to `monitoring/pending_alerts.json` (gitignored) before the push is attempted, and removed only once every phone that should get it has it. The queue records which phones already have it, so a retry goes only to the ones still missing it; a token APNs rejects for good (expired, or not for this app) doesn't hold it up. If the push fails — network down, Supabase unreachable so the device tokens can't be fetched, an APNs error, or an unreadable signing key — it's retried after 1, 2, 4 and 8 minutes, then every 15 minutes, for up to 24 hours. Because the queue is on disk, an alert also survives a crash or restart that happens after the new state was saved to Supabase. A retried alert that goes out more than 2 minutes late ends with "(This happened at …)". Alerts go out in the order they happened: while an older one is still failing, newer ones wait behind it, so "Power Restored" can't arrive before the "Power Outage" it follows.
 
 APNs is asked to keep trying to reach a phone that's off or out of signal for 24 hours (`apns-expiration`), not 1.
 
@@ -78,7 +78,7 @@ The Kohler RDT can clear its weekly exercise schedule after a transfer, so the m
 - **Message** — "Generator Exercise Overdue: Generator has not exercised in N days".
 - **Restarts** — the date of the last reminder is saved in `monitoring/exercise_reminder_state.json` (gitignored, created at runtime), so a restart doesn't resend it the same day. Don't copy this file between hosts.
 - **Stopping** — reminders stop as soon as an exercise is seen, and the state file is cleared.
-- **Failed sends** — if no device accepts the push, it's retried an hour later rather than on every poll.
+- **Failed sends** — if a device that should get the push hasn't (or the device tokens couldn't be fetched), it's retried an hour later rather than on every poll, and the retry goes only to the devices still missing today's reminder.
 - **Not sent** — if no exercise has ever been recorded (the monitor can't tell "never" from "before monitoring began"), while the serial link is down (the monitor can't know whether the generator exercised; the staleness watchdog covers that), or in `--mock` mode.
 
 The policy lives in `exercise_reminder.py`; `generator_monitor.py` calls it after each good read.

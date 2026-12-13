@@ -27,7 +27,7 @@ class FakeNotifier:
         self.results = list(results)
         self.calls = []
 
-    def notify_state_change(self, old, new, data, occurred_at=None):
+    def notify_state_change(self, old, new, data, occurred_at=None, delivered_to=None):
         self.calls.append((old, new, data.emergency_voltage, occurred_at))
         result = self.results.pop(0) if self.results else True
         if isinstance(result, Exception):
@@ -193,3 +193,74 @@ class TestEventRetry:
         for _ in range(SupabasePersistence.MAX_PENDING_EVENTS + 5):
             persistence.publish_state_change(State.NORMAL, State.OUTAGE, _data(), 60)
         assert len(persistence._pending_events) == SupabasePersistence.MAX_PENDING_EVENTS
+
+
+class PerPhoneNotifier:
+    """Reaches only the phones listed for each attempt, like APNs would."""
+
+    def __init__(self, phones, reachable_per_attempt):
+        self.phones = phones
+        self.reachable = list(reachable_per_attempt)
+        self.sent = []  # (new_state, phone)
+
+    def notify_state_change(self, old, new, data, occurred_at=None, delivered_to=None):
+        reachable = self.reachable.pop(0) if self.reachable else set(self.phones)
+        for phone in self.phones:
+            if phone in delivered_to:
+                continue
+            if phone in reachable:
+                delivered_to.add(phone)
+                self.sent.append((new, phone))
+        return all(p in delivered_to for p in self.phones)
+
+
+class TestReviewFixes:
+    """Fixes from the PR #9 review."""
+
+    def test_older_alert_goes_first_and_newer_waits_behind_it(self, queue_path):
+        queue = PendingAlerts(queue_path)
+        notifier = FakeNotifier(False, True, True)
+        with patch("generator_monitor.datetime") as dt:
+            dt.fromisoformat = datetime.fromisoformat
+            dt.now.return_value = T0
+            on_state_change(State.NORMAL, State.OUTAGE, _data(), 0, MagicMock(), [notifier], queue)
+            # Power comes back 30 s later, while the outage alert is still in backoff.
+            dt.now.return_value = T0 + timedelta(seconds=30)
+            on_state_change(State.OUTAGE, State.NORMAL, _data(222.0, 0.0), 30, MagicMock(), [notifier], queue)
+        sent = [c[1] for c in notifier.calls]
+        assert sent == [State.OUTAGE, State.OUTAGE, State.NORMAL]
+        assert len(queue) == 0
+
+    def test_newer_alert_not_sent_while_older_one_fails(self, queue_path):
+        queue = PendingAlerts(queue_path)
+        queue.add("FakeNotifier", State.NORMAL, State.OUTAGE, _data(), T0)
+        queue.add("FakeNotifier", State.OUTAGE, State.NORMAL, _data(), T0 + timedelta(seconds=5))
+        notifier = FakeNotifier(False)
+        deliver_pending_alerts(queue, [notifier], T0 + timedelta(seconds=5))
+        assert [c[1] for c in notifier.calls] == [State.OUTAGE]
+        # Both now share the older one's backoff.
+        assert queue.due(T0 + timedelta(seconds=30)) == []
+        assert len(queue.due(T0 + timedelta(minutes=2))) == 2
+
+    def test_partial_delivery_retries_only_missing_phone(self, queue_path):
+        queue = PendingAlerts(queue_path)
+        notifier = PerPhoneNotifier(["phone_a", "phone_b"], [{"phone_a"}, {"phone_b"}])
+        queue.add("PerPhoneNotifier", State.NORMAL, State.OUTAGE, _data(), T0)
+        deliver_pending_alerts(queue, [notifier], T0)
+        assert len(queue) == 1  # phone_b still missing
+        # Survives a restart with the per-phone record intact.
+        queue = PendingAlerts(queue_path)
+        deliver_pending_alerts(queue, [notifier], T0 + timedelta(minutes=1))
+        assert notifier.sent == [(State.OUTAGE, "phone_a"), (State.OUTAGE, "phone_b")]
+        assert len(queue) == 0
+
+    def test_old_queue_file_without_delivered_to_still_loads(self, queue_path):
+        with open(queue_path, "w") as f:
+            json.dump([{
+                "notifier": "FakeNotifier", "old_state": "normal", "new_state": "outage",
+                "utility_voltage": 0.0, "generator_voltage": 240.0,
+                "occurred_at": T0.isoformat(), "attempts": 0, "next_attempt_at": T0.isoformat(),
+            }], f)
+        queue = PendingAlerts(queue_path)
+        deliver_pending_alerts(queue, [FakeNotifier(True)], T0)
+        assert len(queue) == 0

@@ -152,7 +152,7 @@ class TestMonitorWiring:
         notifier.notify_exercise_overdue.return_value = True
         check_exercise_reminder(reminder, MagicMock(), [notifier], _local(10, 10))
         check_exercise_reminder(reminder, MagicMock(), [notifier], _local(10, 10, 1))
-        notifier.notify_exercise_overdue.assert_called_once_with(9)
+        notifier.notify_exercise_overdue.assert_called_once_with(9, delivered_to=set())
 
     def test_failed_delivery_is_retried_later(self, state_path):
         reminder = _reminder(state_path, _local(1, 9))
@@ -175,4 +175,31 @@ class TestMonitorWiring:
         persistence.get_last_exercise_at.return_value = "2026-12-01T14:00:00+00:00"
         notifier.notify_exercise_overdue.return_value = True
         check_exercise_reminder(reminder, persistence, [notifier], _local(10, 11))
-        notifier.notify_exercise_overdue.assert_called_once_with(9)
+        notifier.notify_exercise_overdue.assert_called_once_with(9, delivered_to=set())
+
+
+class TestReminderPartialDelivery:
+    """PR #9 review: an hourly retry goes only to phones still missing it."""
+
+    def test_retry_reuses_todays_delivered_set(self, state_path):
+        reminder = _reminder(state_path, _local(1, 9))
+        seen = []
+
+        def fake(days, delivered_to):
+            seen.append(set(delivered_to))
+            if not delivered_to:
+                delivered_to.add("phone_a")
+                return False
+            delivered_to.add("phone_b")
+            return True
+
+        notifier = MagicMock()
+        notifier.notify_exercise_overdue.side_effect = fake
+        check_exercise_reminder(reminder, MagicMock(), [notifier], _local(10, 10))
+        check_exercise_reminder(reminder, MagicMock(), [notifier], _local(10, 11, 1))
+        assert seen == [set(), {"phone_a"}]
+
+    def test_new_day_starts_fresh(self, state_path):
+        reminder = _reminder(state_path, _local(1, 9))
+        reminder.delivered_tokens(_local(10, 10)).add("phone_a")
+        assert reminder.delivered_tokens(_local(11, 10)) == set()

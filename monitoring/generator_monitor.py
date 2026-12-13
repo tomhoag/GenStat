@@ -129,36 +129,53 @@ def on_state_change(old_state: State, new_state: State, data: TransferSwitchData
 
 
 def _notify(notifier: Notifier, old_state: State, new_state: State,
-            data: TransferSwitchData, occurred_at: datetime | None = None) -> bool:
+            data: TransferSwitchData, occurred_at: datetime | None = None,
+            delivered_to: set[str] | None = None) -> bool:
     """Call a notifier, treating any exception as a failed delivery."""
+    kwargs = {}
+    if occurred_at is not None:
+        kwargs["occurred_at"] = occurred_at
+    if delivered_to is not None:
+        kwargs["delivered_to"] = delivered_to
     try:
-        if occurred_at is None:
-            return notifier.notify_state_change(old_state, new_state, data)
-        return notifier.notify_state_change(old_state, new_state, data, occurred_at=occurred_at)
+        return notifier.notify_state_change(old_state, new_state, data, **kwargs)
     except Exception:
         log.exception(f"{type(notifier).__name__} failed on {old_state.value} → {new_state.value}")
         return False
 
 
 def deliver_pending_alerts(alerts: PendingAlerts, notifiers: list[Notifier], now: datetime) -> None:
-    """Try every queued alert that is due; keep the ones that still fail."""
+    """Try queued alerts, oldest first per notifier; keep the ones that still fail.
+
+    If an alert fails, the newer ones for that notifier wait behind it, so
+    they never arrive out of order.
+    """
     by_name = {type(n).__name__: n for n in notifiers}
-    for item in alerts.due(now):
-        notifier = by_name.get(item["notifier"])
+    for name, items in alerts.due_by_notifier(now).items():
+        notifier = by_name.get(name)
         if notifier is None:
-            log.warning(f"No notifier {item['notifier']} for queued alert — dropping it")
-            alerts.delivered(item)
+            log.warning(f"No notifier {name} for {len(items)} queued alert(s) — dropping them")
+            for item in items:
+                alerts.delivered(item)
             continue
-        occurred_at = datetime.fromisoformat(item["occurred_at"])
-        if _notify(notifier, State(item["old_state"]), State(item["new_state"]),
-                   item_data(item), occurred_at=occurred_at):
-            alerts.delivered(item)
-        else:
+        for index, item in enumerate(items):
+            occurred_at = datetime.fromisoformat(item["occurred_at"])
+            delivered_to = set(item.get("delivered_to", []))
+            ok = _notify(notifier, State(item["old_state"]), State(item["new_state"]),
+                         item_data(item), occurred_at=occurred_at, delivered_to=delivered_to)
+            alerts.record_devices(item, delivered_to)
+            if ok:
+                alerts.delivered(item)
+                continue
             alerts.failed(item, now)
+            waiting = items[index + 1:]
+            alerts.hold_behind(waiting, item)
             log.warning(
                 f"{item['old_state']} → {item['new_state']} alert not delivered "
                 f"(attempt {item['attempts']}) — will retry"
+                + (f"; {len(waiting)} newer alert(s) waiting behind it" if waiting else "")
             )
+            break
 
 
 # ── Overdue-exercise reminder ───────────────────────────────────────────────
@@ -188,9 +205,11 @@ def check_exercise_reminder(reminder: ExerciseReminder, persistence: Persistence
 
     log.warning(f"Generator has not exercised in {days} days — sending reminder")
 
+    delivered_to = reminder.delivered_tokens(now)
+
     def send(notifier: Notifier) -> bool:
         try:
-            return notifier.notify_exercise_overdue(days)
+            return notifier.notify_exercise_overdue(days, delivered_to=delivered_to)
         except Exception:
             log.exception(f"{type(notifier).__name__} failed sending the exercise reminder")
             return False

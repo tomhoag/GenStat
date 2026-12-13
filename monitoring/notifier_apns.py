@@ -88,21 +88,37 @@ class APNsNotifier(Notifier):
         }
 
     def _send(self, title: str, message: str, priority: str = "10",
-              category: str | None = None) -> bool:
+              category: str | None = None, delivered_to: set[str] | None = None) -> bool:
         """Send a push to registered devices via APNs HTTP/2.
 
         `category` names the app switch that governs this alert ("state_changes"
         or "exercise_overdue"); devices that turned it off are skipped. None
         means the alert always goes to every active device.
 
-        Returns False only if there were devices to send to and none accepted
-        the push, so callers can retry later.
+        Returns False, so the caller retries, if the device tokens couldn't be
+        fetched, or if a device that should get the push hasn't. A token that
+        APNs rejects for good (expired, or not valid for this app) doesn't
+        count as undelivered: retrying can't reach it.
+
+        With `delivered_to` the caller keeps track per device: tokens in it
+        are skipped and tokens reached now are added, so a retry goes only to
+        the devices still missing the push. Without it nothing is tracked, so
+        a retry would repeat the push to every device; to avoid duplicates
+        the result is then True as soon as any device has it.
         """
         if not APNS_ENABLED:
             log.info(f"[apns disabled] {title}: {message}")
             return True
 
         tokens = self._persistence.get_device_tokens(category)
+        if tokens is None:
+            log.error(f"Could not fetch device tokens — '{title}' not sent, will retry")
+            return False
+        if delivered_to is not None:
+            remaining = [t for t in tokens if t not in delivered_to]
+            if tokens and not remaining:
+                return True
+            tokens = remaining
         if not tokens:
             if category:
                 log.info(f"No device tokens want '{category}' alerts — skipping push")
@@ -127,6 +143,7 @@ class APNsNotifier(Notifier):
         }
 
         delivered = 0
+        unreached = len(tokens)  # tokens that may still be reachable by a retry
         try:
             with httpx.Client(http2=True) as client:
                 for token in tokens:
@@ -134,19 +151,29 @@ class APNsNotifier(Notifier):
                     resp = client.post(url, headers=headers, json=payload)
                     if resp.status_code == 200:
                         delivered += 1
+                        unreached -= 1
+                        if delivered_to is not None:
+                            delivered_to.add(token)
                         apns_id = resp.headers.get("apns-id", "unknown")
                         log.info(f"APNs push sent to ...{token[-8:]} (apns-id: {apns_id})")
                     elif resp.status_code == 410:
+                        unreached -= 1
                         log.warning(f"Token expired: ...{token[-8:]}, marking inactive")
                         self._persistence.mark_token_inactive(token)
+                    elif _rejected_for_good(resp):
+                        unreached -= 1
+                        log.error(f"APNs rejected ...{token[-8:]} for good ({resp.status_code}): {resp.text}")
                     else:
                         log.error(f"APNs error {resp.status_code} for ...{token[-8:]}: {resp.text}")
         except httpx.RequestError as e:
             log.error(f"Failed to send APNs push: {e}")
-        return delivered > 0
+        if delivered_to is None:
+            return delivered > 0 or unreached == 0
+        return unreached == 0
 
     def notify_state_change(self, old_state: State, new_state: State,
-                            data: TransferSwitchData, occurred_at: datetime | None = None) -> bool:
+                            data: TransferSwitchData, occurred_at: datetime | None = None,
+                            delivered_to: set[str] | None = None) -> bool:
         """Send push notification for actionable state transitions.
 
         Returns False if the push wasn't delivered (so it can be retried),
@@ -160,6 +187,7 @@ class APNsNotifier(Notifier):
                 f"Generator voltage: {data.emergency_voltage}V{late}",
                 priority="10",
                 category="state_changes",
+                delivered_to=delivered_to,
             )
         if new_state == State.CRITICAL:
             return self._send(
@@ -168,6 +196,7 @@ class APNsNotifier(Notifier):
                 f"Immediate attention required.{late}",
                 priority="10",
                 category="state_changes",
+                delivered_to=delivered_to,
             )
         if new_state == State.NORMAL and old_state in (State.OUTAGE, State.CRITICAL):
             return self._send(
@@ -176,6 +205,7 @@ class APNsNotifier(Notifier):
                 f"Check your weekly exercise schedule — the RDT may have cleared it.{late}",
                 priority="5",
                 category="state_changes",
+                delivered_to=delivered_to,
             )
         return True
 
@@ -189,19 +219,23 @@ class APNsNotifier(Notifier):
             priority="10",
         )
 
-    def notify_exercise_overdue(self, days: int) -> bool:
+    def notify_exercise_overdue(self, days: int, delivered_to: set[str] | None = None) -> bool:
         """Send the daily reminder that the weekly exercise has not run."""
         return self._send(
             "Generator Exercise Overdue",
             f"Generator has not exercised in {days} days",
             priority="5",
             category="exercise_overdue",
+            delivered_to=delivered_to,
         )
 
     def test_push(self) -> None:
         """Send a test push notification with verbose logging."""
         log.info("=== APNs Test Push ===")
         tokens = self._persistence.get_device_tokens()
+        if tokens is None:
+            log.error("Could not fetch device tokens from Supabase — cannot test push")
+            return
         log.info(f"Device tokens: {len(tokens)} active")
         if not tokens:
             log.error("No active device tokens found — cannot test push")
@@ -245,3 +279,18 @@ def _late_suffix(occurred_at: datetime | None) -> str:
         return ""
     local = occurred_at.astimezone()
     return f"\n(This happened at {local.strftime('%-I:%M %p on %b %-d')}.)"
+
+
+# APNs reasons that mean this token will never accept a push from this app,
+# so retrying is pointless. Anything else (403 auth, 429, 5xx) can recover.
+_PERMANENT_REASONS = {"BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"}
+
+
+def _rejected_for_good(resp) -> bool:
+    """True if APNs rejected this token in a way a retry can't fix."""
+    if resp.status_code != 400:
+        return False
+    try:
+        return resp.json().get("reason") in _PERMANENT_REASONS
+    except Exception:
+        return False
