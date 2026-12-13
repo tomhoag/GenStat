@@ -347,7 +347,7 @@ Credentials (Supabase URL and API key) are stored separately in `Secrets.xcconfi
 
 Two ways to see current status on your phone:
 
-1. **The Xcode iOS app** — full native UI, reads the same `generator_status` table, and is where you set which pushes each phone gets. It's signed with the paid Off By One Studio LLC team, so a development install lasts until its provisioning profile expires (about a year) instead of the 7 days a free "personal team" signature gets; TestFlight would remove the cable install entirely.
+1. **The Xcode iOS app** — full native UI, reads the same `generator_status` table, and is where you set which pushes each phone gets. It's signed with the paid Off By One Studio LLC team, so a development install keeps working until the earlier of two dates: when the Apple Development certificate that signed it expires, or when its provisioning profile does. For the current build the certificate expires first, on June 10, 2027 (the profile runs to December 12, 2027). Renewing the expired one in Xcode and reinstalling resets the clock. A free "personal team" signature lasts only 7 days; TestFlight would remove the cable install entirely.
 2. **`scriptable/GenStat.js`** — a [Scriptable](https://apps.apple.com/us/app/scriptable/id1405459188) (free) Home Screen widget that fetches `generator_status` directly via the Supabase REST API using the publishable/anon key. No Xcode, no signing, no expiry — just paste the script into the Scriptable app and add it as a widget. Good lightweight alternative while the native app is unpublished.
 
 ---
