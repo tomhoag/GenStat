@@ -32,6 +32,9 @@ APNS_TEAM_ID = config.get("apns", "team_id")
 APNS_BUNDLE_ID = config.get("apns", "bundle_id")
 APNS_USE_SANDBOX = config.getboolean("apns", "use_sandbox")
 
+# APNs 400 reasons that mean the token itself is no good for this app.
+_BAD_TOKEN_REASONS = ("BadDeviceToken", "DeviceTokenNotForTopic")
+
 # JWT refresh interval — tokens are refreshed before APNs' 60-minute expiry
 _JWT_REFRESH_SECONDS = 2700  # 45 minutes
 
@@ -96,9 +99,12 @@ class APNsNotifier(Notifier):
         means the alert always goes to every active device.
 
         Returns False, so the caller retries, if the device tokens couldn't be
-        fetched, or if a device that should get the push hasn't. A token that
-        APNs rejects for good (expired, or not valid for this app) doesn't
-        count as undelivered: retrying can't reach it.
+        fetched, or if a device that should get the push hasn't. An expired
+        token (410) doesn't count as undelivered: retrying can't reach it. Nor
+        does a token rejected as bad for this app (400 BadDeviceToken /
+        DeviceTokenNotForTopic), as long as some other device accepted the
+        push; if every device rejects it, that's a config error and the push
+        stays undelivered.
 
         With `delivered_to` the caller keeps track per device: tokens in it
         are skipped and tokens reached now are added, so a retry goes only to
@@ -143,6 +149,7 @@ class APNsNotifier(Notifier):
         }
 
         delivered = 0
+        rejected: list[str] = []
         unreached = len(tokens)  # tokens that may still be reachable by a retry
         try:
             with httpx.Client(http2=True) as client:
@@ -160,13 +167,30 @@ class APNsNotifier(Notifier):
                         unreached -= 1
                         log.warning(f"Token expired: ...{token[-8:]}, marking inactive")
                         self._persistence.mark_token_inactive(token)
-                    elif _rejected_for_good(resp):
-                        unreached -= 1
-                        log.error(f"APNs rejected ...{token[-8:]} for good ({resp.status_code}): {resp.text}")
+                    elif resp.status_code == 400 and _apns_reason(resp) in _BAD_TOKEN_REASONS:
+                        log.warning(f"APNs rejected token ...{token[-8:]}: {_apns_reason(resp)}")
+                        rejected.append(token)
                     else:
                         log.error(f"APNs error {resp.status_code} for ...{token[-8:]}: {resp.text}")
         except httpx.RequestError as e:
             log.error(f"Failed to send APNs push: {e}")
+
+        # A wrong use_sandbox or bundle_id makes APNs reject *every* token
+        # with these reasons, so only deactivate rejected tokens when another
+        # device accepted the same push (now, or on an earlier attempt). Then
+        # they no longer hold the alert up. If nobody accepted it, keep the
+        # alert pending so it goes out once the config is fixed.
+        accepted_somewhere = delivered > 0 or bool(delivered_to)
+        if rejected and accepted_somewhere:
+            for token in rejected:
+                log.warning(f"Marking token ...{token[-8:]} inactive")
+                self._persistence.mark_token_inactive(token)
+            unreached -= len(rejected)
+        elif rejected:
+            log.error(
+                "APNs rejected every device token — check use_sandbox, bundle_id "
+                "and team_id in monitor.conf; not deactivating any tokens"
+            )
         if delivered_to is None:
             return delivered > 0 or unreached == 0
         return unreached == 0
@@ -280,6 +304,14 @@ class APNsNotifier(Notifier):
                     log.info(f"Response body: {resp.text}")
 
 
+def _apns_reason(resp) -> str | None:
+    """The "reason" field of an APNs error response, if any."""
+    try:
+        return resp.json().get("reason")
+    except (ValueError, AttributeError):
+        return None
+
+
 def _late_suffix(occurred_at: datetime | None) -> str:
     """For a retried alert, say when it actually happened."""
     if occurred_at is None:
@@ -288,21 +320,6 @@ def _late_suffix(occurred_at: datetime | None) -> str:
         return ""
     local = occurred_at.astimezone()
     return f"\n(This happened at {local.strftime('%-I:%M %p on %b %-d')}.)"
-
-
-# APNs reasons that mean this token will never accept a push from this app,
-# so retrying is pointless. Anything else (403 auth, 429, 5xx) can recover.
-_PERMANENT_REASONS = {"BadDeviceToken", "DeviceTokenNotForTopic", "Unregistered"}
-
-
-def _rejected_for_good(resp) -> bool:
-    """True if APNs rejected this token in a way a retry can't fix."""
-    if resp.status_code != 400:
-        return False
-    try:
-        return resp.json().get("reason") in _PERMANENT_REASONS
-    except Exception:
-        return False
 
 
 def _format_minutes(minutes: int) -> str:

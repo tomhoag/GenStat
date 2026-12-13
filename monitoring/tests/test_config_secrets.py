@@ -22,7 +22,8 @@ class TestLoadConfig:
 
     def test_serial_values(self):
         result = load_config()
-        assert result.get("serial", "port") == "/dev/ttyUSB0"
+        # The port is host-specific (/dev/ttyUSB0 on a Pi, /dev/cu.usbserial-* on macOS).
+        assert result.get("serial", "port").startswith("/dev/")
         assert result.getint("serial", "baud_rate") == 19200
 
     def test_module_level_config_is_loaded(self):

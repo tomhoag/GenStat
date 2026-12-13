@@ -2,7 +2,9 @@
 generator_monitor.py
 
 Monitors Kohler RDT transfer switch via RS-232 serial port.
-Reads status data every ~30 seconds and determines system state.
+The RDT sends a status block about once a minute; the monitor reads a
+block, determines system state, then waits `poll_interval` (monitor.conf,
+35 s) before reading again.
 
 States:
   NORMAL          - Utility power present, generator idle
@@ -11,7 +13,8 @@ States:
   CRITICAL        - Utility down, generator not running
 
 Serial connection:
-  Device : /dev/ttyUSB0  (FTDI USB-to-RS232 adapter)
+  Device : `port` in monitor.conf (FTDI USB-to-RS232 adapter):
+           /dev/cu.usbserial-XXXX on macOS, /dev/ttyUSB0 on a Raspberry Pi
   Baud   : 19200
   Data   : 8N1
   Flow   : XON/XOFF
@@ -67,6 +70,8 @@ from notifier_apns import APNsNotifier
 from exercise_reminder import ExerciseReminder, parse_timestamp
 from alert_queue import PendingAlerts, item_data
 from stale_alert import StaleAlertState
+from host_hygiene import (log_to_rotating_file, quiet_http_loggers, redirected_into,
+                          warn_about_readable_secrets)
 
 
 # ── Logging ───────────────────────────────────────────────────────────────────
@@ -77,6 +82,7 @@ logging.basicConfig(
     datefmt="%Y-%m-%d %H:%M:%S",
 )
 log = logging.getLogger(__name__)
+quiet_http_loggers()
 
 
 # ── Configuration ─────────────────────────────────────────────────────────────
@@ -102,6 +108,15 @@ STALE_ALERT_STATE_PATH = os.path.join(
 # many whole days old, once a day at or after this local hour (0-23).
 EXERCISE_REMINDER_DAYS = config.getint("monitor", "exercise_reminder_days", fallback=7)
 EXERCISE_REMINDER_HOUR = config.getint("monitor", "exercise_reminder_hour", fallback=10)
+# Rotate the log ourselves when set (path relative to this folder, or
+# absolute). Unset: log to stderr as before (launchd/systemd capture it).
+LOG_FILE = config.get("monitor", "log_file", fallback="").strip()
+
+# A Critical alert needs this many consecutive Critical readings. The first
+# reading after utility loss often shows both voltages down because the
+# generator hasn't started yet.
+CRITICAL_CONFIRM_READINGS = config.getint("monitor", "critical_confirm_readings", fallback=2)
+
 EXERCISE_REMINDER_STATE_PATH = os.path.join(
     os.path.dirname(os.path.abspath(__file__)), "exercise_reminder_state.json"
 )
@@ -225,6 +240,38 @@ def handle_recovered(stale: StaleAlertState, notifiers: list[Notifier], now: dat
     stale.clear()
 
 
+# ── Critical debounce ───────────────────────────────────────────────────────
+
+class StateConfirmer:
+    """Holds back entering a state until it's been read N times in a row.
+
+    Only CRITICAL is held back by default: one reading with both voltages
+    low (e.g. utility just dropped and the generator is still cranking)
+    shouldn't page anyone. Leaving CRITICAL, and every other state, takes
+    effect immediately.
+    """
+
+    def __init__(self, confirm: dict[State, int]) -> None:
+        self._confirm = confirm
+        self._candidate: State | None = None
+        self._count = 0
+
+    def filter(self, current: State, reading: State) -> State:
+        needed = self._confirm.get(reading, 1)
+        if reading == current or needed <= 1:
+            self._candidate, self._count = None, 0
+            return reading
+        if reading == self._candidate:
+            self._count += 1
+        else:
+            self._candidate, self._count = reading, 1
+        if self._count >= needed:
+            self._candidate, self._count = None, 0
+            return reading
+        log.warning(f"{reading.value} reading {self._count}/{needed} — waiting for confirmation")
+        return current
+
+
 # ── Overdue-exercise reminder ───────────────────────────────────────────────
 
 def load_last_exercise(reminder: ExerciseReminder, persistence: PersistenceBackend) -> None:
@@ -291,6 +338,25 @@ def main() -> None:
     )
     args = parser.parse_args()
 
+    if LOG_FILE:
+        path = LOG_FILE if os.path.isabs(LOG_FILE) else os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), LOG_FILE)
+        log_to_rotating_file(path)
+        if redirected_into(path):
+            log.warning(
+                f"launchd is also writing stdout/stderr to {path}. Point StandardOutPath and "
+                f"StandardErrorPath in the plist at genstat-stderr.log, or lines are duplicated "
+                f"and rotation breaks (see README: Log file and permissions)"
+            )
+
+    repo_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
+    warn_about_readable_secrets(
+        [os.path.join(repo_dir, "Secrets.xcconfig"),
+         os.path.join(repo_dir, f"AuthKey_{config.get('apns', 'key_id')}.p8"),
+         os.path.join(repo_dir, "monitoring", "monitor_secrets.conf")],
+        log,
+    )
+
     # Wire up components
     persistence = SupabasePersistence()
 
@@ -347,6 +413,7 @@ def main() -> None:
     # before it alerts, rather than alerting instantly on every restart.
     last_successful_read = time.time()
     stale_alert_sent = False
+    confirmer = StateConfirmer({State.CRITICAL: CRITICAL_CONFIRM_READINGS})
     stale = StaleAlertState(STALE_ALERT_STATE_PATH, reminder_hours=STALE_REMINDER_HOURS)
 
     try:
@@ -377,7 +444,7 @@ def main() -> None:
             stale_alert_sent = False
             handle_recovered(stale, notifiers, datetime.now(timezone.utc))
 
-            new_state = reader.determine_state(data, current_state)
+            new_state = confirmer.filter(current_state, reader.determine_state(data, current_state))
             log.info(f"State: {new_state.value} — {STATE_MESSAGES.get(new_state, '')}")
 
             if new_state != current_state:

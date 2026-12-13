@@ -33,6 +33,8 @@ FUTURE.md
 # python venv
 venv/
 monitoring/genstat.log
+monitoring/genstat.log.*
+monitoring/genstat-stderr.log
 monitoring/exercise_reminder_state.json
 monitoring/exercise_reminder_state.json.tmp
 monitoring/pending_runtime_hours.json
