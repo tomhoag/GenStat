@@ -66,6 +66,7 @@ from interfaces import Notifier, PersistenceBackend, State, STATE_MESSAGES, Tran
 from config_secrets import config
 from transfer_switch import KohlerRDTReader, MockKohlerReader, MOCK_SCENARIOS
 from persistence_supabase import SupabasePersistence
+import supabase_client
 from notifier_apns import APNsNotifier
 from exercise_reminder import ExerciseReminder, parse_timestamp
 from alert_queue import PendingAlerts, item_data
@@ -356,6 +357,7 @@ def main() -> None:
          os.path.join(repo_dir, "monitoring", "monitor_secrets.conf")],
         log,
     )
+    supabase_client.log_key_choice(log)
 
     # Wire up components
     persistence = SupabasePersistence()
