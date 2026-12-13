@@ -85,16 +85,19 @@ def request_with_retry(method: str, url: str, **kwargs) -> httpx.Response | None
 
 # ── Supabase operations ──────────────────────────────────────────────────────
 
-def post(table: str, payload: dict[str, Any]) -> None:
-    """POST a JSON payload to a Supabase table."""
+def post(table: str, payload: dict[str, Any]) -> bool:
+    """POST a JSON payload to a Supabase table. Returns True on success."""
     url = f"{SUPABASE_URL}/rest/v1/{table}"
     try:
         request_with_retry("POST", url, headers=SUPABASE_HEADERS, json=payload)
         log.info(f"Supabase insert: {table}")
+        return True
     except httpx.HTTPStatusError as e:
         log.error(f"Supabase insert {table} failed ({e.response.status_code}): {e.response.text}")
+        return False
     except httpx.RequestError as e:
         log.error(f"Supabase insert {table} network error after {MAX_RETRIES} attempts: {e}")
+        return False
 
 
 def upsert(table: str, payload: dict[str, Any]) -> bool:
@@ -154,7 +157,7 @@ ALERT_CATEGORY_COLUMNS = {
 }
 
 
-def get_device_tokens(category: str | None = None) -> list[str]:
+def get_device_tokens(category: str | None = None) -> list[str] | None:
     """Fetch active device tokens from the device_tokens table.
 
     With a category (see ALERT_CATEGORY_COLUMNS), only devices that have
@@ -162,6 +165,9 @@ def get_device_tokens(category: str | None = None) -> list[str]:
     example because the database has not been migrated to add the
     notify_* columns yet, every active device is returned instead, so a
     missing migration never silences alerts.
+
+    Returns None if the tokens couldn't be fetched at all, which is not the
+    same as "no devices": callers must treat it as a failed delivery.
     """
     if category is not None:
         column = ALERT_CATEGORY_COLUMNS[category]
@@ -170,7 +176,9 @@ def get_device_tokens(category: str | None = None) -> list[str]:
             return [row["token"] for row in rows]
         log.warning(f"Could not filter device tokens by {column} — sending to all active devices")
     rows = get("device_tokens", "active=eq.true&select=token")
-    return [row["token"] for row in rows] if rows else []
+    if rows is None:
+        return None
+    return [row["token"] for row in rows]
 
 
 def mark_token_inactive(token: str) -> None:

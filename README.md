@@ -70,7 +70,7 @@ GenStat/                              ← repo root
 ├── monitoring/                       # Generator monitoring service — Raspberry Pi or macOS (see monitoring/README.md)
 │   ├── generator_monitor.py
 │   ├── exercise_reminder.py          # Daily overdue-exercise push policy
-│   ├── install.sh
+│   ├── install.sh                    # Raspberry Pi / systemd installer only (macOS uses a LaunchDaemon plist)
 │   ├── requirements.txt
 │   └── README.md
 ├── scriptable/                       # iPhone Home Screen widget script (Scriptable app)

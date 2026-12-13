@@ -44,7 +44,8 @@ GenStat/
 │   ├── GeneratorStatus.swift     # Current status snapshot (Codable model)
 │   └── GeneratorEvent.swift      # State-change event (Codable model)
 ├── Services/
-│   ├── AppDelegate.swift         # UIApplicationDelegate — APNs token registration, foreground notification display
+│   ├── AppDelegate.swift         # UIApplicationDelegate — APNs token registration, foreground notification display, notification actions
+│   ├── ExerciseReminderAction.swift # "Remind me to reset at 12:30" button on the overdue-exercise push
 │   ├── SupabaseService.swift     # REST API client with ISO 8601 date decoding, device token registration, notification switches
 │   ├── GeneratorMonitor.swift    # @Observable polling controller
 │   └── NotificationSettings.swift # @Observable per-device alert switches, saved locally and to device_tokens
@@ -109,6 +110,14 @@ Monitoring host           sends each push only to devices with that column true
 - **Always sent** — "GenStat Not Responding" (the monitor's staleness alert) and the monitor's `--test-push` ignore the switches.
 - Both columns default to `true`, so a device that has never opened Settings gets every alert.
 - **Writes go through functions** — the app can't write any table directly. Registering a token, saving the switches, clearing the schedule check and logging a service all call `SECURITY DEFINER` functions (`SupabaseService.RPC`), which check their inputs and touch only the row they're for.
+
+#### Remind me to reset at 12:30
+
+Long-press the "Generator has not exercised in N days" push to get a **Remind me to reset at 12:30** button. Tapping it schedules a local notification for the next 12:30 PM (the generator's old exercise slot): "Reset the transfer switch exercise now." The app doesn't open, and it needs no Calendar or Reminders access.
+
+- The monitor sets the push's category to `EXERCISE_OVERDUE`; `AppDelegate` registers that category, with its one action, at launch (`ExerciseReminderAction`).
+- Tapping the button again replaces the pending reminder rather than adding a second one.
+- At or after 12:30 the reminder is set for 12:30 the next day.
 
 ### Bundled Manuals
 
