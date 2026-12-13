@@ -9,6 +9,7 @@ This module defines the data structures and ABCs that all layers depend on:
 from __future__ import annotations
 
 from abc import ABC, abstractmethod
+from datetime import datetime
 from enum import Enum
 
 
@@ -103,8 +104,13 @@ class Notifier(ABC):
 
     @abstractmethod
     def notify_state_change(self, old_state: State, new_state: State,
-                            data: TransferSwitchData) -> None:
-        """Send notification appropriate for this state transition."""
+                            data: TransferSwitchData, occurred_at: "datetime | None" = None) -> bool:
+        """Send the notification for this transition, if it warrants one.
+
+        Return False if it had to be sent and wasn't delivered, so the caller
+        can retry; True if it was delivered or none was needed. `occurred_at`
+        is set when retrying, so a late alert can say when it happened.
+        """
         ...
 
     @abstractmethod

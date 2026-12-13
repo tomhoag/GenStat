@@ -11,6 +11,7 @@ import json
 import logging
 import os
 import time
+from datetime import datetime, timedelta, timezone
 
 import httpx
 import jwt
@@ -33,6 +34,13 @@ APNS_USE_SANDBOX = config.getboolean("apns", "use_sandbox")
 
 # JWT refresh interval — tokens are refreshed before APNs' 60-minute expiry
 _JWT_REFRESH_SECONDS = 2700  # 45 minutes
+
+# How long APNs keeps trying to reach a phone that's off or out of signal.
+# One hour was too short for a long outage.
+_APNS_EXPIRATION_SECONDS = 24 * 3600
+
+# A retried alert older than this gets "(This happened at …)" appended.
+_LATE_AFTER = timedelta(minutes=2)
 
 
 # ── Concrete implementation ──────────────────────────────────────────────────
@@ -68,14 +76,15 @@ class APNsNotifier(Notifier):
             else "api.push.apple.com"
         )
 
-    def _build_headers(self, priority: str = "10") -> dict[str, str]:
+    def _build_headers(self, priority: str = "10",
+                       expiration_seconds: int = _APNS_EXPIRATION_SECONDS) -> dict[str, str]:
         """Build APNs request headers with current JWT."""
         return {
             "authorization": f"bearer {self._get_jwt()}",
             "apns-topic": APNS_BUNDLE_ID,
             "apns-push-type": "alert",
             "apns-priority": priority,
-            "apns-expiration": str(int(time.time()) + 3600),
+            "apns-expiration": str(int(time.time()) + expiration_seconds),
         }
 
     def _send(self, title: str, message: str, priority: str = "10",
@@ -102,7 +111,13 @@ class APNsNotifier(Notifier):
             return True
 
         apns_host = self._get_apns_host()
-        headers = self._build_headers(priority)
+        try:
+            headers = self._build_headers(priority)
+        except Exception:
+            # Missing/unreadable .p8 or a JWT signing error: report a failed
+            # delivery so the alert is retried, instead of crashing the loop.
+            log.exception("Could not build APNs request (signing key or JWT error)")
+            return False
         payload = {
             "aps": {
                 "alert": {"title": title, "body": message},
@@ -131,32 +146,38 @@ class APNsNotifier(Notifier):
         return delivered > 0
 
     def notify_state_change(self, old_state: State, new_state: State,
-                            data: TransferSwitchData) -> None:
-        """Send push notification for actionable state transitions."""
+                            data: TransferSwitchData, occurred_at: datetime | None = None) -> bool:
+        """Send push notification for actionable state transitions.
+
+        Returns False if the push wasn't delivered (so it can be retried),
+        True if it was or the transition doesn't warrant one.
+        """
+        late = _late_suffix(occurred_at)
         if new_state == State.OUTAGE:
-            self._send(
+            return self._send(
                 "Power Outage",
                 f"Utility power lost. Generator is supplying the house.\n"
-                f"Generator voltage: {data.emergency_voltage}V",
+                f"Generator voltage: {data.emergency_voltage}V{late}",
                 priority="10",
                 category="state_changes",
             )
-        elif new_state == State.CRITICAL:
-            self._send(
+        if new_state == State.CRITICAL:
+            return self._send(
                 "Generator Critical",
                 "Utility power is DOWN and generator is NOT running!\n"
-                "Immediate attention required.",
+                f"Immediate attention required.{late}",
                 priority="10",
                 category="state_changes",
             )
-        elif new_state == State.NORMAL and old_state in (State.OUTAGE, State.CRITICAL):
-            self._send(
+        if new_state == State.NORMAL and old_state in (State.OUTAGE, State.CRITICAL):
+            return self._send(
                 "Power Restored",
                 "Utility power is back. Generator has shut down.\n"
-                "Check your weekly exercise schedule — the RDT may have cleared it.",
+                f"Check your weekly exercise schedule — the RDT may have cleared it.{late}",
                 priority="5",
                 category="state_changes",
             )
+        return True
 
     def notify_stale(self, minutes_since_last_read: int) -> None:
         """Send push notification when no serial data has been received in a while."""
@@ -214,3 +235,13 @@ class APNsNotifier(Notifier):
                 log.info(f"Response headers: {dict(resp.headers)}")
                 if resp.text:
                     log.info(f"Response body: {resp.text}")
+
+
+def _late_suffix(occurred_at: datetime | None) -> str:
+    """For a retried alert, say when it actually happened."""
+    if occurred_at is None:
+        return ""
+    if datetime.now(timezone.utc) - occurred_at < _LATE_AFTER:
+        return ""
+    local = occurred_at.astimezone()
+    return f"\n(This happened at {local.strftime('%-I:%M %p on %b %-d')}.)"

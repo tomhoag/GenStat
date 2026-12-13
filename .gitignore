@@ -35,4 +35,6 @@ venv/
 monitoring/genstat.log
 monitoring/exercise_reminder_state.json
 monitoring/exercise_reminder_state.json.tmp
-monitoring/__pycache__/
+monitoring/pending_alerts.json
+monitoring/pending_alerts.json.tmp
+__pycache__/

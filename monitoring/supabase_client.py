@@ -60,16 +60,19 @@ def request_with_retry(method: str, url: str, **kwargs) -> httpx.Response | None
 
 # ── Supabase operations ──────────────────────────────────────────────────────
 
-def post(table: str, payload: dict[str, Any]) -> None:
-    """POST a JSON payload to a Supabase table."""
+def post(table: str, payload: dict[str, Any]) -> bool:
+    """POST a JSON payload to a Supabase table. Returns True on success."""
     url = f"{SUPABASE_URL}/rest/v1/{table}"
     try:
         request_with_retry("POST", url, headers=SUPABASE_HEADERS, json=payload)
         log.info(f"Supabase insert: {table}")
+        return True
     except httpx.HTTPStatusError as e:
         log.error(f"Supabase insert {table} failed ({e.response.status_code}): {e.response.text}")
+        return False
     except httpx.RequestError as e:
         log.error(f"Supabase insert {table} network error after {MAX_RETRIES} attempts: {e}")
+        return False
 
 
 def upsert(table: str, payload: dict[str, Any]) -> bool:

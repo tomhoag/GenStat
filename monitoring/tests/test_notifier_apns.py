@@ -208,3 +208,57 @@ class TestAlertCategories:
         client.post.return_value = MagicMock(status_code=200, headers={})
         with patch.object(notifier, "_get_jwt", return_value="jwt"):
             assert notifier._send("t", "m") is True
+
+
+class TestReliableDelivery:
+    """#2: report failures instead of dropping or crashing."""
+
+    @pytest.mark.parametrize("old,new", [
+        (State.NORMAL, State.OUTAGE),
+        (State.NORMAL, State.CRITICAL),
+        (State.OUTAGE, State.NORMAL),
+    ])
+    def test_state_change_returns_send_result(self, old, new):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send", return_value=False):
+            assert notifier.notify_state_change(old, new, _make_data()) is False
+
+    def test_no_alert_needed_returns_true(self):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send") as mock_send:
+            assert notifier.notify_state_change(State.NORMAL, State.WEEKLY_TEST, _make_data()) is True
+            mock_send.assert_not_called()
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    def test_signing_error_returns_false_instead_of_raising(self):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64]
+        with patch.object(notifier, "_get_jwt", side_effect=FileNotFoundError("AuthKey_X.p8")):
+            assert notifier._send("t", "m") is False
+
+    def test_expiration_is_24_hours(self):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_get_jwt", return_value="jwt"), \
+             patch("notifier_apns.time.time", return_value=1_000_000):
+            headers = notifier._build_headers()
+        assert headers["apns-expiration"] == str(1_000_000 + 24 * 3600)
+
+    def test_late_alert_says_when_it_happened(self):
+        from datetime import datetime, timedelta, timezone
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send", return_value=True) as mock_send:
+            notifier.notify_state_change(
+                State.NORMAL, State.OUTAGE, _make_data(0, 240),
+                occurred_at=datetime.now(timezone.utc) - timedelta(minutes=30),
+            )
+        assert "(This happened at" in mock_send.call_args[0][1]
+
+    def test_prompt_retry_has_no_late_note(self):
+        from datetime import datetime, timezone
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send", return_value=True) as mock_send:
+            notifier.notify_state_change(
+                State.NORMAL, State.OUTAGE, _make_data(0, 240),
+                occurred_at=datetime.now(timezone.utc),
+            )
+        assert "happened" not in mock_send.call_args[0][1]

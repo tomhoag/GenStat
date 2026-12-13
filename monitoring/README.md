@@ -60,6 +60,14 @@ When the system transitions between states, two things happen:
 
    These three are the "state change" alerts. Each phone can switch them off in the app; see [Per-device alert switches](#per-device-alert-switches).
 
+### Alert delivery and retries
+
+A state-change alert is written to `monitoring/pending_alerts.json` (gitignored) before the push is attempted, and removed only once APNs accepts it for at least one device. If the push fails — network down, APNs error, or an unreadable signing key — it's retried after 1, 2, 4 and 8 minutes, then every 15 minutes, for up to 24 hours. Because the queue is on disk, an alert also survives a crash or restart that happens after the new state was saved to Supabase. A retried alert that goes out more than 2 minutes late ends with "(This happened at …)".
+
+APNs is asked to keep trying to reach a phone that's off or out of signal for 24 hours (`apns-expiration`), not 1.
+
+A `generator_events` insert that still fails after its in-call retries is queued in memory, with its original `created_at`, and retried on later polls, so the event log has no gaps. Up to 100 are kept; this queue doesn't survive a restart.
+
 ### Overdue-exercise reminder
 
 The Kohler RDT can clear its weekly exercise schedule after a transfer, so the monitor also checks that exercises keep happening:
@@ -187,6 +195,8 @@ Normal Position
     ├── notifier_apns.py
     ├── exercise_reminder.py    ← overdue-exercise reminder policy
     ├── exercise_reminder_state.json  ← created at runtime (git-ignored)
+    ├── alert_queue.py          ← undelivered state-change alerts, retried with backoff
+    ├── pending_alerts.json     ← created at runtime (git-ignored)
     └── tests/                  ← pytest test suite
 ```
 
@@ -410,7 +420,7 @@ Three abstract base classes define the contract between layers:
 - `get_last_exercise_at() → str | None` — stored time of the last exercise (has a default that returns `None`)
 
 **`Notifier`** — sends notifications on state transitions
-- `notify_state_change(old_state, new_state, data)`
+- `notify_state_change(old_state, new_state, data, occurred_at=None) → bool` — returns `False` if the alert wasn't delivered, so `generator_monitor` keeps it queued; `occurred_at` is passed on retries
 - `notify_stale(minutes_since_last_read)` — sent by the staleness watchdog before it restarts the process
 - `notify_exercise_overdue(days) → bool` — the daily overdue-exercise reminder; returns `False` if no device accepted it, so the caller retries later
 
