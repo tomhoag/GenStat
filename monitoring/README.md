@@ -50,7 +50,7 @@ State is determined by voltage readings alone — no firmware flags required.
 
 When the system transitions between states, two things happen:
 
-1. **The event is recorded** — a row is inserted into Supabase with the previous state, new state, voltages, and how long the previous state lasted. Generator runtime hours are accumulated automatically.
+1. **The event is recorded** — a row is inserted into Supabase with the previous state, new state, voltages, and how long the previous state lasted. Generator runtime hours are accumulated automatically. If the current totals can't be read or the update fails, that run's hours are kept in `monitoring/pending_runtime_hours.json` (gitignored) and added on a later poll; a failed read is never treated as zero, so the lifetime totals can't be wiped.
 
 2. **You get a push notification** (for important transitions only):
    - **Outage starts** — "Utility power lost. Generator is supplying the house."
