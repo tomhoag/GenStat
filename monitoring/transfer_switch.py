@@ -369,24 +369,57 @@ def read_status_block(ser) -> list[str] | None:
 # ── Concrete readers ─────────────────────────────────────────────────────────
 
 class KohlerRDTReader(TransferSwitchReader):
-    """Reads from a real Kohler RDT transfer switch via RS-232."""
+    """Reads from a real Kohler RDT transfer switch via RS-232.
+
+    The port is opened on demand: if it's missing (adapter unplugged or not
+    yet enumerated after boot), read_status() returns None and tries again
+    on the next call instead of the monitor exiting. After a failed read the
+    port is closed and reopened on the next call, which recovers from a USB
+    reset without waiting for the staleness watchdog to restart the process.
+    """
 
     def __init__(self, port: str = SERIAL_PORT, baud: int = BAUD_RATE) -> None:
         log.info(f"Serial port: {port} @ {baud} baud")
-        self._ser = serial.Serial(
-            port=port,
-            baudrate=baud,
-            bytesize=serial.EIGHTBITS,
-            parity=serial.PARITY_NONE,
-            stopbits=serial.STOPBITS_ONE,
-            xonxoff=True,
-            timeout=5,
-        )
+        self._port = port
+        self._baud = baud
+        self._ser = None
+        self._open()
+
+    def _open(self) -> bool:
+        try:
+            self._ser = serial.Serial(
+                port=self._port,
+                baudrate=self._baud,
+                bytesize=serial.EIGHTBITS,
+                parity=serial.PARITY_NONE,
+                stopbits=serial.STOPBITS_ONE,
+                xonxoff=True,
+                timeout=5,
+            )
+        except (serial.SerialException, OSError) as e:
+            log.error(f"Could not open serial port {self._port}: {e}")
+            self._ser = None
+            return False
         log.info("Serial port opened successfully")
+        return True
+
+    def _drop(self) -> None:
+        """Close the port so the next read reopens it."""
+        if self._ser is None:
+            return
+        try:
+            self._ser.close()
+        except (serial.SerialException, OSError) as e:
+            log.warning(f"Error closing serial port: {e}")
+        self._ser = None
 
     def read_status(self) -> TransferSwitchData | None:
+        if self._ser is None and not self._open():
+            return None
         lines = read_status_block(self._ser)
         if lines is None:
+            log.warning("Read failed — reopening serial port on next attempt")
+            self._drop()
             return None
         return parse_block(lines)
 
@@ -394,7 +427,7 @@ class KohlerRDTReader(TransferSwitchReader):
         return determine_state(data)
 
     def close(self) -> None:
-        self._ser.close()
+        self._drop()
         log.info("Serial port closed")
 
 

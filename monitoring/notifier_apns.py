@@ -158,14 +158,23 @@ class APNsNotifier(Notifier):
                 category="state_changes",
             )
 
-    def notify_stale(self, minutes_since_last_read: int) -> None:
+    def notify_stale(self, minutes_since_last_read: int) -> bool:
         """Send push notification when no serial data has been received in a while."""
-        self._send(
+        return self._send(
             "GenStat Not Responding",
             f"No data received from the generator transfer switch in "
             f"{minutes_since_last_read} minutes. The monitor is restarting itself — "
             f"check the serial/USB connection if this keeps happening.",
             priority="10",
+        )
+
+    def notify_recovered(self, minutes_down: int) -> bool:
+        """Send push notification when serial data is received again after an outage."""
+        return self._send(
+            "GenStat Back Online",
+            f"Data from the generator transfer switch is coming in again after "
+            f"{_format_minutes(minutes_down)}.",
+            priority="5",
         )
 
     def notify_exercise_overdue(self, days: int) -> bool:
@@ -214,3 +223,11 @@ class APNsNotifier(Notifier):
                 log.info(f"Response headers: {dict(resp.headers)}")
                 if resp.text:
                     log.info(f"Response body: {resp.text}")
+
+
+def _format_minutes(minutes: int) -> str:
+    if minutes < 60:
+        return f"{minutes} minute{'s' if minutes != 1 else ''}"
+    hours, mins = divmod(minutes, 60)
+    text = f"{hours} hour{'s' if hours != 1 else ''}"
+    return f"{text} {mins} min" if mins else text
