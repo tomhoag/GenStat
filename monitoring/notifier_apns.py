@@ -34,6 +34,11 @@ APNS_USE_SANDBOX = config.getboolean("apns", "use_sandbox")
 # JWT refresh interval — tokens are refreshed before APNs' 60-minute expiry
 _JWT_REFRESH_SECONDS = 2700  # 45 minutes
 
+# Notification category the app registers for the overdue-exercise push; it
+# adds the "Remind me at 12:30" button. Must match
+# ExerciseReminderAction.categoryIdentifier in the app.
+EXERCISE_OVERDUE_APNS_CATEGORY = "EXERCISE_OVERDUE"
+
 
 # ── Concrete implementation ──────────────────────────────────────────────────
 
@@ -79,12 +84,15 @@ class APNsNotifier(Notifier):
         }
 
     def _send(self, title: str, message: str, priority: str = "10",
-              category: str | None = None) -> bool:
+              category: str | None = None, aps_category: str | None = None) -> bool:
         """Send a push to registered devices via APNs HTTP/2.
 
         `category` names the app switch that governs this alert ("state_changes"
         or "exercise_overdue"); devices that turned it off are skipped. None
         means the alert always goes to every active device.
+
+        `aps_category` sets the push's notification category (aps.category),
+        which decides which action buttons the app shows on it.
 
         Returns False only if there were devices to send to and none accepted
         the push, so callers can retry later.
@@ -110,6 +118,8 @@ class APNsNotifier(Notifier):
                 "interruption-level": "time-sensitive",
             }
         }
+        if aps_category:
+            payload["aps"]["category"] = aps_category
 
         delivered = 0
         try:
@@ -175,6 +185,7 @@ class APNsNotifier(Notifier):
             f"Generator has not exercised in {days} days",
             priority="5",
             category="exercise_overdue",
+            aps_category=EXERCISE_OVERDUE_APNS_CATEGORY,
         )
 
     def test_push(self) -> None:
