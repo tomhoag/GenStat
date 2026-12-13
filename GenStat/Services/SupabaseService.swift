@@ -173,6 +173,28 @@ struct SupabaseService {
         try await post(path: "/rest/v1/device_tokens?on_conflict=token", body: body)
     }
 
+    /// Saves this device's notification switches on its `device_tokens` row.
+    ///
+    /// The monitor reads these columns to decide which devices get each kind of push.
+    /// - Parameters:
+    ///   - token: The hex-encoded device token identifying this device's row.
+    ///   - stateChanges: Whether to send outage, critical and power-restored alerts.
+    ///   - exerciseOverdue: Whether to send the daily overdue-exercise reminder.
+    /// - Throws: `URLError` on network or server failure.
+    static func updateNotificationPreferences(
+        token: String,
+        stateChanges: Bool,
+        exerciseOverdue: Bool
+    ) async throws {
+        let payload: [String: Any] = [
+            "notify_state_changes": stateChanges,
+            "notify_exercise_overdue": exerciseOverdue
+        ]
+        let body = try JSONSerialization.data(withJSONObject: payload)
+        let encodedToken = token.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? token
+        try await patch(path: "/rest/v1/device_tokens?token=eq.\(encodedToken)", body: body)
+    }
+
     /// Fetches the current generator status from the `generator_status` table.
     /// - Returns: The single ``GeneratorStatus`` row.
     /// - Throws: `URLError` on network failure or if no status row exists.

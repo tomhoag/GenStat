@@ -8,14 +8,15 @@ A SwiftUI iPhone app for monitoring a Kohler residential standby generator and a
 - **Generator visualization** — Custom power flow diagram showing which source — utility or generator — is currently supplying the house
 - **Runtime tracking** — Total generator hours (outage only, exercise excluded), days since last exercise (highlighted in red when overdue), and last outage with duration
 - **Event log** — Chronological history of every state transition with voltage readings and duration, loaded via infinite scroll pagination
-- **Push notifications** — APNs alerts for power outages, critical states, and power restoration — sent directly from the monitoring Pi via HTTP/2
+- **Push notifications** — APNs alerts for power outages, critical states, and power restoration, plus a daily reminder when the generator hasn't exercised in over a week — sent directly from the monitoring host via HTTP/2
 - **Home Screen and Lock Screen widgets** — WidgetKit extension with four widget families (small, medium, accessory circular, accessory rectangular) showing current generator state and last update time
 - **Exercise schedule reminder** — After an outage, the app surfaces a reminder to verify the weekly exercise schedule, since the Kohler RDT clears it after a transfer event
 - **Service reminders** — Server-driven banner when generator maintenance is due based on runtime hours, with confirmation flow to log service completion and a "Next Service" stat row
 - **Foreground refresh** — Automatic refresh on launch and when the app is brought to the foreground, with a manual refresh button
 - **Dynamic app icon** — App icon changes automatically to reflect the current generator state (green for ready, orange for running, red for critical, blue for exercising, gray for unknown)
 - **Error handling** — Dismissable error banner with automatic recovery on the next successful poll
-- **Quick-access manuals** — Toolbar menu linking to generator and transfer switch documentation
+- **Settings sheet** — Gear button in the toolbar. Per-phone on/off switches for the state-change alerts and the overdue-exercise reminder, each with a one-line explanation, and the two equipment manuals
+- **Bundled manuals** — The generator (TP-7092) and RDT transfer switch (TP-6346) PDFs ship inside the app and open in an in-app Quick Look viewer, so they work with no internet connection
 
 ---
 
@@ -44,16 +45,22 @@ GenStat/
 │   └── GeneratorEvent.swift      # State-change event (Codable model)
 ├── Services/
 │   ├── AppDelegate.swift         # UIApplicationDelegate — APNs token registration, foreground notification display
-│   ├── SupabaseService.swift     # REST API client with ISO 8601 date decoding, device token registration
-│   └── GeneratorMonitor.swift    # @Observable polling controller
+│   ├── SupabaseService.swift     # REST API client with ISO 8601 date decoding, device token registration, notification switches
+│   ├── GeneratorMonitor.swift    # @Observable polling controller
+│   └── NotificationSettings.swift # @Observable per-device alert switches, saved locally and to device_tokens
 ├── Views/
 │   ├── ContentView.swift         # Root view, owns GeneratorMonitor, manages scene lifecycle
-│   ├── StatusView.swift          # Main dashboard: power flow diagram, stats, toolbar
+│   ├── StatusView.swift          # Main dashboard: power flow diagram, stats, toolbar (Settings, Event Log)
+│   ├── SettingsView.swift        # Settings sheet: alert switches, bundled manuals (Quick Look)
 │   ├── PowerFlowView.swift       # Replaceable power flow diagram — takes GeneratorState as input only
 │   ├── EventLogView.swift        # Paginated event history list
 │   ├── EventRow.swift            # Single event row: date, state transition, duration, voltages
 │   └── ErrorBanner.swift         # Dismissable error notification banner
 └── Assets.xcassets/
+
+../Manuals/                       # PDFs bundled into the app target (synced folder in the Xcode project)
+├── PDF-tp7092.pdf                # Generator manual
+└── tp6346.pdf                    # RDT transfer switch manual
 ```
 
 ### Data Flow
@@ -73,6 +80,38 @@ Supabase REST API
     ▼     ▼
 StatusView  EventLogView  Read monitor properties, trigger refresh
 ```
+
+### Notification Settings
+
+The monitoring host, not the app, sends every push, so the Settings switches only take effect once they reach it. Each device's choices are stored on its own row in Supabase's `device_tokens` table:
+
+| Switch | Column | Pushes it controls |
+|---|---|---|
+| Generator State Changes | `notify_state_changes` | Power outage, generator critical, power restored |
+| Overdue Exercise | `notify_exercise_overdue` | Daily "Generator has not exercised in N days" |
+
+```
+SettingsView toggle
+       │
+       ▼
+NotificationSettings      @Observable — saves to UserDefaults, then queues a save
+       │
+       ▼
+SupabaseService           PATCH device_tokens?token=eq.<this device's token>
+       │
+       ▼
+Monitoring host           sends each push only to devices with that column true
+```
+
+- **Per device** — the switches apply to the phone they're set on. Other phones keep their own choices.
+- **Offline and before registration** — choices are kept in `UserDefaults`, so they show correctly without a network. If the device token isn't known yet, they're sent as soon as `AppDelegate` registers it.
+- **Failed saves** — a save that fails is marked unsynced, shown in red under the switches, and retried when the Settings sheet next opens or the app re-registers for notifications. Saves run one at a time and each sends the current values, so the last save always matches what the switches show.
+- **Always sent** — "GenStat Not Responding" (the monitor's staleness alert) and the monitor's `--test-push` ignore the switches.
+- Both columns default to `true`, so a device that has never opened Settings gets every alert.
+
+### Bundled Manuals
+
+The PDFs live in the repo-root `Manuals/` folder, which is added to the GenStat target as a synced folder, so any PDF placed there is copied into the app bundle. The `Manual` enum in `SettingsView.swift` maps each manual to its file name, and the Settings sheet opens it with SwiftUI's `.quickLookPreview`, which provides paging and search. If a PDF is missing from a build, its button is disabled. `.gitignore` ignores `*.pdf` except `Manuals/*.pdf`.
 
 ### UI Architecture Note
 
@@ -95,15 +134,18 @@ StatusView  EventLogView  Read monitor properties, trigger refresh
 - iOS 26.2 or later
 - Xcode 26.3 or later
 - Swift 6.0
-- A Supabase project with the tables described in the [root README](../README.md#database-schema) and RLS policies enabling anonymous `SELECT` access
+- A Supabase project with the tables described in the [root README](../README.md#database-schema) and RLS policies enabling anonymous `SELECT` access, and anonymous `UPDATE` on `device_tokens` (used for the notification switches)
+- Membership in the Off By One Studio LLC Apple Developer team for device builds
 
 ---
 
 ## Build
 
 1. Create `Secrets.xcconfig` in the project root (see [root README](../README.md#setup))
-2. Open `GenStat.xcodeproj` in Xcode
-3. Build and run on a device or simulator
+2. Make sure both manuals are in `Manuals/` at the repo root
+3. Open `GenStat.xcodeproj` in Xcode
+4. Signing uses the **Off By One Studio LLC** team (`U8CJZMVND9`) with Automatic signing; sign in to that team in Xcode's Accounts settings (see [root README](../README.md#3-apple-developer-team-and-push-key))
+5. Build and run on a device or simulator
 
 ---
 

@@ -154,3 +154,57 @@ class TestJWTCaching:
             result = notifier._get_jwt()
 
         assert result == "new_token"
+
+
+class TestAlertCategories:
+    """Each alert asks persistence only for devices that want that kind of alert."""
+
+    @pytest.mark.parametrize("old,new", [
+        (State.NORMAL, State.OUTAGE),
+        (State.NORMAL, State.CRITICAL),
+        (State.OUTAGE, State.NORMAL),
+    ])
+    def test_state_changes_use_state_changes_category(self, old, new):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send") as mock_send:
+            notifier.notify_state_change(old, new, _make_data())
+            assert mock_send.call_args[1]["category"] == "state_changes"
+
+    def test_exercise_overdue_message_and_category(self):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send", return_value=True) as mock_send:
+            assert notifier.notify_exercise_overdue(9) is True
+            assert mock_send.call_args[0][1] == "Generator has not exercised in 9 days"
+            assert mock_send.call_args[1]["category"] == "exercise_overdue"
+
+    def test_stale_alert_goes_to_every_device(self):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send") as mock_send:
+            notifier.notify_stale(20)
+            assert mock_send.call_args[1].get("category") is None
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    def test_send_filters_tokens_by_category(self):
+        notifier = _make_notifier()
+        assert notifier._send("t", "m", category="exercise_overdue") is True
+        notifier._persistence.get_device_tokens.assert_called_once_with("exercise_overdue")
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    @patch("notifier_apns.httpx.Client")
+    def test_send_reports_failure_when_no_device_accepts(self, mock_client_cls):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64]
+        client = mock_client_cls.return_value.__enter__.return_value
+        client.post.return_value = MagicMock(status_code=500, text="error")
+        with patch.object(notifier, "_get_jwt", return_value="jwt"):
+            assert notifier._send("t", "m", category="exercise_overdue") is False
+
+    @patch("notifier_apns.APNS_ENABLED", True)
+    @patch("notifier_apns.httpx.Client")
+    def test_send_reports_success_when_a_device_accepts(self, mock_client_cls):
+        notifier = _make_notifier()
+        notifier._persistence.get_device_tokens.return_value = ["a" * 64]
+        client = mock_client_cls.return_value.__enter__.return_value
+        client.post.return_value = MagicMock(status_code=200, headers={})
+        with patch.object(notifier, "_get_jwt", return_value="jwt"):
+            assert notifier._send("t", "m") is True

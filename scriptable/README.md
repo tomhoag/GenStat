@@ -2,7 +2,7 @@
 
 A lightweight iPhone Home Screen widget showing current generator status, built for the [Scriptable](https://apps.apple.com/us/app/scriptable/id1405459188) app (free, no account required).
 
-It exists as an alternative to the native iOS app in [`GenStat/`](../GenStat): if that app isn't published to the App Store, a free-tier ("personal team") code signature expires after 7 days and has to be reinstalled via cable. This widget has no signing, no expiry, and no build step — it's just a script running inside Scriptable.
+It exists as an alternative to the native iOS app in [`GenStat/`](../GenStat). That app isn't on the App Store, so it has to be installed from Xcode by cable. It's signed with the paid Off By One Studio LLC team, so an install lasts about a year; a free "personal team" signature would expire after 7 days. This widget has no signing, no expiry, and no build step — it's just a script running inside Scriptable.
 
 ---
 

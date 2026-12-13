@@ -6,6 +6,7 @@ struct StatusView: View {
     @State private var showExerciseConfirmation = false
     @State private var showServiceConfirmation = false
     @State private var showRuntimeBreakdown = false
+    @State private var showingSettings = false
 
     var body: some View {
         NavigationStack {
@@ -68,15 +69,8 @@ struct StatusView: View {
             }
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
-                        Link(destination: Self.generatorManualURL) {
-                            Label("Generator Manual", systemImage: "book")
-                        }
-                        Link(destination: Self.transferSwitchManualURL) {
-                            Label("Transfer Switch Manual", systemImage: "book")
-                        }
-                    } label: {
-                        Label("Manuals", systemImage: "book")
+                    Button("Settings", systemImage: "gearshape") {
+                        showingSettings = true
                     }
                 }
                 ToolbarSpacer(.fixed)
@@ -161,12 +155,11 @@ struct StatusView: View {
                 }
             }
             .animation(.default, value: showRuntimeBreakdown)
+            .sheet(isPresented: $showingSettings) {
+                SettingsView(settings: .shared)
+            }
         }
     }
-
-    // MARK: - Manual URLs
-    private static let generatorManualURL = URL(string: "https://www.kohler.com/content/dam/kohler-com-NA/Lifestyle/PDF/PDF-tp7092.pdf")!
-    private static let transferSwitchManualURL = URL(string: "http://www.fireelectronics.com/docs/Kohler%20Literature/lit/tp6346.pdf")!
 
     /// Returns nil when the generator is in normal state to suppress noise readings.
     private var generatorVoltageDisplay: Float? {

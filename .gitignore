@@ -24,6 +24,8 @@ supabase/.temp/
 # Reference files
 *.CoolTermSettings
 *.pdf
+# ...except the manuals bundled in the app
+!Manuals/*.pdf
 
 # Internal planning
 FUTURE.md
@@ -31,4 +33,6 @@ FUTURE.md
 # python venv
 venv/
 monitoring/genstat.log
+monitoring/exercise_reminder_state.json
+monitoring/exercise_reminder_state.json.tmp
 monitoring/__pycache__/

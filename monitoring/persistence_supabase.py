@@ -94,8 +94,15 @@ class SupabasePersistence(PersistenceBackend):
         else:
             log.warning("Dirty generator_status retry still failing")
 
-    def get_device_tokens(self) -> list[str]:
-        return db.get_device_tokens()
+    def get_device_tokens(self, category: str | None = None) -> list[str]:
+        return db.get_device_tokens(category)
+
+    def get_last_exercise_at(self) -> str | None:
+        """Fetch last_exercise_at from generator_status row 1, or None if unset or on failure."""
+        rows = db.get("generator_status", "id=eq.1&select=last_exercise_at")
+        if rows and len(rows) > 0:
+            return rows[0].get("last_exercise_at")
+        return None
 
     def mark_token_inactive(self, token: str) -> None:
         db.mark_token_inactive(token)

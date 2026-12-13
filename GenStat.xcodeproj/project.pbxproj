@@ -83,6 +83,11 @@
 			path = "Gen​Stat​Widget";
 			sourceTree = "<group>";
 		};
+		0011FEED2F70C00000A0BEEF /* Manuals */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Manuals;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -120,6 +125,7 @@
 				007EFCAE2F6DEC640001C47F /* GenStat */,
 				0011CAF62F6EFB760043D99A /* GenStatTests */,
 				00E055542F70B1FF00A0FDEE /* Gen​Stat​Widget */,
+				0011FEED2F70C00000A0BEEF /* Manuals */,
 				00E0554F2F70B1FF00A0FDEE /* Frameworks */,
 				007EFCAD2F6DEC640001C47F /* Products */,
 				0011CAF02F6EE6DC0043D99A /* Secrets.xcconfig.template */,
@@ -187,6 +193,7 @@
 			);
 			fileSystemSynchronizedGroups = (
 				007EFCAE2F6DEC640001C47F /* GenStat */,
+				0011FEED2F70C00000A0BEEF /* Manuals */,
 			);
 			name = GenStat;
 			packageProductDependencies = (
@@ -329,7 +336,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4MUC8K263B;
+				DEVELOPMENT_TEAM = U8CJZMVND9;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = studio.offbyone.GenStatTests;
@@ -352,7 +359,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4MUC8K263B;
+				DEVELOPMENT_TEAM = U8CJZMVND9;
 				GENERATE_INFOPLIST_FILE = YES;
 				MARKETING_VERSION = 1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = studio.offbyone.GenStatTests;
@@ -404,7 +411,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = dwarf;
-				DEVELOPMENT_TEAM = 4MUC8K263B;
+				DEVELOPMENT_TEAM = U8CJZMVND9;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -469,7 +476,7 @@
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
-				DEVELOPMENT_TEAM = 4MUC8K263B;
+				DEVELOPMENT_TEAM = U8CJZMVND9;
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_USER_SCRIPT_SANDBOXING = YES;
@@ -501,7 +508,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4MUC8K263B;
+				DEVELOPMENT_TEAM = U8CJZMVND9;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
@@ -538,7 +545,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4MUC8K263B;
+				DEVELOPMENT_TEAM = U8CJZMVND9;
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = Info.plist;
@@ -574,7 +581,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4MUC8K263B;
+				DEVELOPMENT_TEAM = U8CJZMVND9;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Gen​Stat​Widget/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Gen​Stat​Widget";
@@ -606,7 +613,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = 4MUC8K263B;
+				DEVELOPMENT_TEAM = U8CJZMVND9;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "Gen​Stat​Widget/Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Gen​Stat​Widget";
