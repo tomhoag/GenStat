@@ -174,7 +174,9 @@ class TestAlertCategories:
         notifier = _make_notifier()
         with patch.object(notifier, "_send", return_value=True) as mock_send:
             assert notifier.notify_exercise_overdue(9) is True
-            assert mock_send.call_args[0][1] == "Generator has not exercised in 9 days"
+            assert mock_send.call_args[0][1] == (
+                "Generator has not exercised in 9 days. "
+                "Press and hold to set a 12:30 reminder.")
             assert mock_send.call_args[1]["category"] == "exercise_overdue"
 
     def test_stale_alert_goes_to_every_device(self):

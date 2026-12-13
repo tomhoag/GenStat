@@ -49,6 +49,9 @@ _LATE_AFTER = timedelta(minutes=2)
 # adds the "Remind me to reset at 12:30" button. Must match
 # ExerciseReminderAction.categoryIdentifier in the app.
 EXERCISE_OVERDUE_APNS_CATEGORY = "EXERCISE_OVERDUE"
+# Second sentence of the overdue-exercise push: points at the long-press
+# action above. Kept short so it shows on the lock screen.
+EXERCISE_OVERDUE_HINT = "Press and hold to set a 12:30 reminder."
 
 
 # ── Concrete implementation ──────────────────────────────────────────────────
@@ -267,7 +270,7 @@ class APNsNotifier(Notifier):
         """Send the daily reminder that the weekly exercise has not run."""
         return self._send(
             "Generator Exercise Overdue",
-            f"Generator has not exercised in {days} days",
+            f"Generator has not exercised in {days} days. {EXERCISE_OVERDUE_HINT}",
             priority="5",
             category="exercise_overdue",
             delivered_to=delivered_to,

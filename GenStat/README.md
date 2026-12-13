@@ -89,7 +89,7 @@ The monitoring host, not the app, sends every push, so the Settings switches onl
 | Switch | Column | Pushes it controls |
 |---|---|---|
 | Generator State Changes | `notify_state_changes` | Power outage, generator critical, power restored |
-| Overdue Exercise | `notify_exercise_overdue` | Daily "Generator has not exercised in N days" |
+| Overdue Exercise | `notify_exercise_overdue` | Daily "Generator has not exercised in N days. Press and hold to set a 12:30 reminder." |
 
 ```
 SettingsView toggle
@@ -113,7 +113,7 @@ Monitoring host           sends each push only to devices with that column true
 
 #### Remind me to reset at 12:30
 
-Long-press the "Generator has not exercised in N days" push to get a **Remind me to reset at 12:30** button. Tapping it schedules a local notification for the next 12:30 PM (the generator's old exercise slot): "Reset the transfer switch exercise now." The app doesn't open, and it needs no Calendar or Reminders access.
+The "Generator has not exercised in N days" push says "Press and hold to set a 12:30 reminder." Long-press it to get a **Remind me to reset at 12:30** button. Tapping it schedules a local notification for the next 12:30 PM (the generator's old exercise slot): "Reset the transfer switch exercise now." The app doesn't open, and it needs no Calendar or Reminders access.
 
 - The monitor sets the push's category to `EXERCISE_OVERDUE`; `AppDelegate` registers that category, with its one action, at launch (`ExerciseReminderAction`).
 - Tapping the button again replaces the pending reminder rather than adding a second one.
