@@ -58,6 +58,36 @@ When the system transitions between states, two things happen:
    - **Power restored** — "Utility power is back. Check your exercise schedule."
    - Weekly test start/end is routine and doesn't notify.
 
+   These three are the "state change" alerts. Each phone can switch them off in the app; see [Per-device alert switches](#per-device-alert-switches).
+
+### Overdue-exercise reminder
+
+The Kohler RDT can clear its weekly exercise schedule after a transfer, so the monitor also checks that exercises keep happening:
+
+- **Last exercise time** — `generator_status.last_exercise_at` in Supabase, written whenever the monitor sees a transition into Weekly Test. The monitor reads it at startup and also updates its own copy on every live exercise, so a failed Supabase write can't cause a false reminder.
+- **When it fires** — once the last exercise is more than `exercise_reminder_days` whole days old (default 7, so the first reminder reads "8 days"). Counting whole days means a weekly exercise that starts a few seconds later than last week's never trips it.
+- **How often** — at most once per local calendar day: on the first good serial read at or after `exercise_reminder_hour` in the host's local time (default 10, i.e. 10 AM). If the monitor was down at that hour, it sends at the next good read that day.
+- **Message** — "Generator Exercise Overdue: Generator has not exercised in N days".
+- **Restarts** — the date of the last reminder is saved in `monitoring/exercise_reminder_state.json` (gitignored, created at runtime), so a restart doesn't resend it the same day. Don't copy this file between hosts.
+- **Stopping** — reminders stop as soon as an exercise is seen, and the state file is cleared.
+- **Failed sends** — if no device accepts the push, it's retried an hour later rather than on every poll.
+- **Not sent** — if no exercise has ever been recorded (the monitor can't tell "never" from "before monitoring began"), while the serial link is down (the monitor can't know whether the generator exercised; the staleness watchdog covers that), or in `--mock` mode.
+
+The policy lives in `exercise_reminder.py`; `generator_monitor.py` calls it after each good read.
+
+### Per-device alert switches
+
+The GenStat app's Settings sheet lets each phone switch off two kinds of push. The choices are stored on that phone's row in Supabase's `device_tokens` table, and the notifier asks for only the tokens that have the matching column set:
+
+| Alert | `device_tokens` column | Notifier category |
+|---|---|---|
+| Outage, critical, power restored | `notify_state_changes` | `state_changes` |
+| Overdue-exercise reminder | `notify_exercise_overdue` | `exercise_overdue` |
+
+- "GenStat Not Responding" and `--test-push` always go to every active device.
+- Both columns default to `true`. They're added by the Migrations section of `supabase/schema.sql`.
+- If the filtered query fails (for example, the database hasn't been migrated yet), the monitor logs a warning and sends to every active device, so a missing migration never silences alerts.
+
 ### Staleness watchdog
 
 If the monitor goes `stale_threshold_minutes` (default 15, see [Configuration](#configuration)) without a single successful serial read, it sends a push alert ("GenStat Not Responding") and exits. On both deployments the process supervisor (`systemd` with `Restart=on-failure`, or `launchd` with `KeepAlive`) then restarts it automatically.
@@ -102,7 +132,7 @@ The chain has four components between the transfer switch and the host:
 3. **FTDI USB-to-RS232 adapter** — converts the RS-232 signal levels to USB. Handles level conversion internally, so no separate MAX232 or GPIO wiring is needed.
 4. **USB to the host** — the FTDI adapter shows up as `/dev/ttyUSB0` on Linux, or `/dev/cu.usbserial-<serial>` on macOS. The macOS device name is tied to the specific adapter and can change if a different FTDI adapter is used — check `ls /dev/cu.*` and update `monitor.conf` if so.
 
-> For full transfer switch documentation see the [Kohler RDT Manual (TP-6346)](http://www.fireelectronics.com/docs/Kohler%20Literature/lit/tp6346.pdf).
+> For full transfer switch documentation see the [Kohler RDT Manual (TP-6346)](http://www.fireelectronics.com/docs/Kohler%20Literature/lit/tp6346.pdf). A copy is in the repo at [`Manuals/tp6346.pdf`](../Manuals/tp6346.pdf) and is bundled in the iOS app.
 
 ### Serial Protocol
 
@@ -132,7 +162,7 @@ Normal Position
 - Python 3.9+
 - `pyserial`, `httpx[http2]`, `PyJWT[crypto]` (see `requirements.txt`)
 - A host with a USB serial adapter — a Raspberry Pi, a Mac, or any always-on machine — or `--mock` mode for development without hardware
-- APNs signing key (`.p8` file) in the project root for push notifications
+- APNs signing key (`.p8` file) in the project root for push notifications, from the same Apple Developer team that signs the app
 - A configured `Secrets.xcconfig` with Supabase credentials — see the [root README](../README.md#setup)
 
 ---
@@ -144,7 +174,7 @@ Normal Position
 ```
 ~/GenStat/
 ├── Secrets.xcconfig            ← Supabase credentials (manually copied)
-├── AuthKey_Y4GY3CS3CF.p8      ← APNs signing key (manually copied)
+├── AuthKey_2YAF9CJDHJ.p8      ← APNs signing key (manually copied)
 ├── venv/                       ← Python virtual environment
 └── monitoring/
     ├── generator_monitor.py    ← entry point
@@ -155,6 +185,8 @@ Normal Position
     ├── transfer_switch.py
     ├── persistence_supabase.py
     ├── notifier_apns.py
+    ├── exercise_reminder.py    ← overdue-exercise reminder policy
+    ├── exercise_reminder_state.json  ← created at runtime (git-ignored)
     └── tests/                  ← pytest test suite
 ```
 
@@ -269,11 +301,13 @@ voltage_threshold = 90
 [monitor]
 poll_interval = 35
 stale_threshold_minutes = 15
+exercise_reminder_days = 7
+exercise_reminder_hour = 10
 
 [apns]
 enabled = true
-key_id = Y4GY3CS3CF
-team_id = 4MUC8K263B
+key_id = 2YAF9CJDHJ
+team_id = U8CJZMVND9
 bundle_id = studio.offbyone.KohlerStat
 use_sandbox = true
 
@@ -285,6 +319,9 @@ retry_delay = 2
 
 - **`serial.port`** — `/dev/ttyUSB0` on a Pi; on macOS this is a `/dev/cu.usbserial-XXXX` path that's specific to the physical adapter (check `ls /dev/cu.*`).
 - **`monitor.stale_threshold_minutes`** — how long the monitor can go without a successful serial read before it alerts and restarts itself (see [Staleness watchdog](#staleness-watchdog)). Omitting this key defaults to 15.
+- **`monitor.exercise_reminder_days`** — the reminder fires once the last exercise is more than this many whole days old. Default 7. See [Overdue-exercise reminder](#overdue-exercise-reminder).
+- **`monitor.exercise_reminder_hour`** — the local hour (0–23) from which the daily reminder can be sent. Default 10.
+- **`apns.key_id`** / **`apns.team_id`** — the APNs Auth Key and the Apple Developer team it belongs to. They must be the same team that signs the app: currently Off By One Studio LLC, `U8CJZMVND9`, with key `2YAF9CJDHJ`. The key file `AuthKey_<key_id>.p8` goes in the project root. See the [root README](../README.md#3-apple-developer-team-and-push-key).
 
 Credentials (Supabase URL and API key) are stored separately in `Secrets.xcconfig` in the project root — see the [root README](../README.md#setup) for details.
 
@@ -294,7 +331,7 @@ Credentials (Supabase URL and API key) are stored separately in `Secrets.xcconfi
 
 Two ways to see current status on your phone:
 
-1. **The Xcode iOS app** — full native UI, reads the same `generator_status` table. If it's not published to the App Store, a free-tier ("personal team") signature expires after 7 days and needs reinstalling via cable; a paid Apple Developer account + TestFlight avoids that entirely.
+1. **The Xcode iOS app** — full native UI, reads the same `generator_status` table, and is where you set which pushes each phone gets. It's signed with the paid Off By One Studio LLC team, so a development install lasts until its provisioning profile expires (about a year) instead of the 7 days a free "personal team" signature gets; TestFlight would remove the cable install entirely.
 2. **`scriptable/GenStat.js`** — a [Scriptable](https://apps.apple.com/us/app/scriptable/id1405459188) (free) Home Screen widget that fetches `generator_status` directly via the Supabase REST API using the publishable/anon key. No Xcode, no signing, no expiry — just paste the script into the Scriptable app and add it as a widget. Good lightweight alternative while the native app is unpublished.
 
 ---
@@ -318,6 +355,8 @@ Run `python3 generator_monitor.py --test-push` and check the output. Common caus
 - Device token in Supabase is stale (app was reinstalled) — delete old tokens from the `device_tokens` table and relaunch the app
 - Focus mode on the iPhone is blocking notifications — add GenStat to the allowed apps list
 - `use_sandbox = true` in `monitor.conf` but the app was built with a production profile (or vice versa)
+- The push key and the app are from different Apple Developer teams — APNs answers with `InvalidProviderToken` or `BadDeviceToken`. `team_id` and the key must match the team that signs the app (see [Configuration](#configuration))
+- You switched off that kind of alert in the app's Settings sheet — check the `notify_*` columns for your device in `device_tokens`
 
 **Supabase connection errors**
 Verify `Secrets.xcconfig` has the correct URL and key. The service retries transient network failures automatically (configurable via `[network]` in `monitor.conf`), but persistent auth errors mean the credentials are wrong.
@@ -340,11 +379,12 @@ monitoring/
 ├── generator_monitor.py        # Orchestrator: CLI, main loop, state machine, staleness watchdog
 ├── interfaces.py               # ABCs + shared types (State, TransferSwitchData)
 ├── config_secrets.py           # Configuration and secrets loading
-├── monitor.conf                # Operational settings (serial, APNs, network, staleness)
+├── monitor.conf                # Operational settings (serial, APNs, network, staleness, exercise reminder)
 ├── supabase_client.py          # Shared Supabase HTTP client with retry logic
 ├── transfer_switch.py          # Kohler RDT reader, mock reader, serial parsing
 ├── persistence_supabase.py     # Supabase persistence backend
 ├── notifier_apns.py            # APNs push notification notifier
+├── exercise_reminder.py        # Overdue-exercise reminder policy and its state file
 ├── requirements.txt
 ├── install.sh                  # Raspberry Pi / systemd installer
 ├── README.md
@@ -365,14 +405,16 @@ Three abstract base classes define the contract between layers:
 
 **`PersistenceBackend`** — stores state changes, events, and device tokens
 - `publish_state_change(old_state, new_state, data, duration_seconds)`
-- `get_device_tokens() → list[str]`
+- `get_device_tokens(category=None) → list[str]` — with a category (`"state_changes"` or `"exercise_overdue"`), only devices that have that alert switched on
 - `mark_token_inactive(token)`
+- `get_last_exercise_at() → str | None` — stored time of the last exercise (has a default that returns `None`)
 
 **`Notifier`** — sends notifications on state transitions
 - `notify_state_change(old_state, new_state, data)`
 - `notify_stale(minutes_since_last_read)` — sent by the staleness watchdog before it restarts the process
+- `notify_exercise_overdue(days) → bool` — the daily overdue-exercise reminder; returns `False` if no device accepted it, so the caller retries later
 
-Each notifier implements its own policy for which transitions warrant a notification. Notifiers that need device tokens (e.g., `APNsNotifier`) receive the `PersistenceBackend` via constructor injection rather than accessing the database directly.
+Each notifier implements its own policy for which transitions warrant a notification, and tags each push with the category the app's per-device switches control. Notifiers that need device tokens (e.g., `APNsNotifier`) receive the `PersistenceBackend` via constructor injection rather than accessing the database directly.
 
 ### Concrete Implementations
 
@@ -388,8 +430,10 @@ Each notifier implements its own policy for which transitions warrant a notifica
 **`supabase_client.py`** provides the shared Supabase HTTP access layer with `post()`, `upsert()`, `get()`, `patch()` operations and exponential backoff retry on transient network failures. Both `SupabasePersistence` and device token management use this single client.
 
 **`config_secrets.py`** loads two configuration sources:
-- `monitor.conf` — operational settings (serial port, APNs, network retry parameters, staleness threshold)
+- `monitor.conf` — operational settings (serial port, APNs, network retry parameters, staleness threshold, exercise reminder)
 - `Secrets.xcconfig` — credentials for Supabase (gitignored)
+
+**`exercise_reminder.py`** holds the `ExerciseReminder` class: it decides when the daily overdue push is due, saves the last-sent date to `exercise_reminder_state.json` with an atomic write, and clears that state when an exercise is seen. It also provides `parse_timestamp()`, which reads Supabase `timestamptz` strings on Python versions before 3.11.
 
 ### Extending
 

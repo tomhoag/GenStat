@@ -3,7 +3,7 @@
 <div>
 <img src="hero.png" alt="GenStat App Icon" width="200" height="150" align="left" hspace="16" vspace="4">
 
-A complete home generator monitoring system: a monitoring service (running on a Raspberry Pi or a Mac) reads real-time data from a Kohler transfer switch over RS-232 and publishes state changes to Supabase. A SwiftUI iPhone app displays the current status, runtime history, and event log, and dynamically changes its icon to reflect the generator state. The system sends APNs push notifications for outages and critical events, and includes Home Screen and Lock Screen widgets for at-a-glance status.
+A complete home generator monitoring system: a monitoring service (running on a Raspberry Pi or a Mac) reads real-time data from a Kohler transfer switch over RS-232 and publishes state changes to Supabase. A SwiftUI iPhone app displays the current status, runtime history, and event log, and dynamically changes its icon to reflect the generator state. The system sends APNs push notifications for outages and critical events, plus a daily reminder when the weekly exercise has stopped running, with per-phone on/off switches in the app. It also includes Home Screen and Lock Screen widgets for at-a-glance status, and bundles the generator and transfer switch manuals so they open with no internet connection.
 
 <br clear="both">
 </div>
@@ -31,6 +31,8 @@ The system catches all four meaningful states:
 | **Weekly Test** | Generator running its exercise cycle — both voltages present |
 | **Outage** | Utility power lost, generator supplying the house |
 | **Critical** | Utility power lost AND generator not running — immediate attention required |
+
+If the generator goes more than a week without exercising, the monitoring service pushes a reminder once a day until it exercises again, so a cleared exercise schedule can't go unnoticed for long. See [monitoring/README.md](monitoring/README.md#overdue-exercise-reminder).
 
 The monitoring service also watches itself: if it goes too long without a successful reading from the transfer switch, it alerts and restarts automatically rather than failing silently — see [monitoring/README.md](monitoring/README.md#staleness-watchdog).
 
@@ -64,8 +66,10 @@ GenStat/                              ← repo root
 │   └── README.md
 ├── GenStatWidget/                    # WidgetKit extension — Home Screen and Lock Screen widgets
 ├── GenStatTests/                     # Swift Testing unit tests
+├── Manuals/                          # Kohler PDFs bundled in the app (generator TP-7092, RDT transfer switch TP-6346)
 ├── monitoring/                       # Generator monitoring service — Raspberry Pi or macOS (see monitoring/README.md)
 │   ├── generator_monitor.py
+│   ├── exercise_reminder.py          # Daily overdue-exercise push policy
 │   ├── install.sh
 │   ├── requirements.txt
 │   └── README.md
@@ -102,9 +106,19 @@ SUPABASE_KEY = sb_publishable_...
 
 Create a [Supabase](https://supabase.com) project and set up the three tables described in the [Database Schema](#database-schema) section below. The complete SQL for all tables, indexes, triggers, and RLS policies is provided in [`supabase/schema.sql`](supabase/schema.sql) — run it in the Supabase SQL editor to set up the entire schema at once.
 
+`schema.sql` is safe to re-run: on an existing database, its **Migrations** section adds any columns that are missing (such as the `device_tokens` notification switches), so re-run it after pulling schema changes.
+
 > **Note:** Free-tier Supabase projects auto-pause after a period of no API activity, and a paused project's endpoint stops resolving until you un-pause it from the dashboard. Worth knowing if the monitoring service or app suddenly can't reach Supabase after a long period of inactivity.
 
-### 3. Component-specific setup
+### 3. Apple Developer team and push key
+
+The app and the push key must belong to the **same** Apple Developer team, or Apple rejects the pushes. This project is set up for **Off By One Studio LLC** (team ID `U8CJZMVND9`):
+
+- **Signing** — all three targets (app, widget, tests) use Automatic signing with `DEVELOPMENT_TEAM = U8CJZMVND9`. Bundle IDs: `studio.offbyone.KohlerStat` (app) and `studio.offbyone.KohlerStat.Gen-Stat-Widget` (widget). A bundle ID can only be registered to one team at a time, so moving the app to another team means deleting these IDs from the old team first.
+- **Push key** — an APNs Auth Key (`.p8`) created in the same team's developer account (Keys → Apple Push Notifications service). Put `AuthKey_<KEY_ID>.p8` in the project root on the monitoring host, and set `key_id`, `team_id` and `bundle_id` in `monitoring/monitor.conf`. The current key ID is `2YAF9CJDHJ`. Apple only lets you download a key once, so keep a backup. `*.p8` is gitignored.
+- **Reinstalling after a team change** — iOS won't install a build from a new team over a copy signed by the old one. Delete the old app first (this clears its on-device data), then install; the new install registers a new push token.
+
+### 4. Component-specific setup
 
 - **iOS app** — See [GenStat/README.md](GenStat/README.md) for Xcode build instructions
 - **Monitoring service** — See [monitoring/README.md](monitoring/README.md) for deployment on a Raspberry Pi (systemd) or a Mac (`launchd`)
@@ -154,8 +168,12 @@ All monitoring data is stored in **Supabase** (hosted PostgreSQL with REST API).
 | `token` | `text` | APNs device token (unique) |
 | `platform` | `text` | Device platform, default `'ios'` |
 | `active` | `boolean` | Whether the token is currently valid, default `true` |
+| `notify_state_changes` | `boolean` | This device wants outage, critical and power-restored alerts, default `true` |
+| `notify_exercise_overdue` | `boolean` | This device wants the daily overdue-exercise reminder, default `true` |
 | `created_at` | `timestamptz` | When the token was first registered |
 | `updated_at` | `timestamptz` | Last update (auto-maintained by trigger) |
+
+The two `notify_*` columns are set from the app's Settings sheet; the monitoring service only sends each kind of push to devices that have it switched on (see [monitoring/README.md](monitoring/README.md#per-device-alert-switches)).
 
 All tables use Row Level Security with policies allowing anonymous read access (for the iOS app and monitoring service) and anon-role write access (for the monitoring service and device token registration). The complete schema including indexes, triggers, and RLS policies is defined in [`supabase/schema.sql`](supabase/schema.sql).
 
@@ -166,7 +184,7 @@ All tables use Row Level Security with policies allowing anonymous read access (
 - **Live Activity** — An iOS Live Activity showing current status on the Lock Screen during an active outage or exercise cycle
 - **Historical charts** — Visualize runtime hours, outage frequency, and voltage trends over time using Swift Charts
 - **SMS notifications** — Send SMS alerts on state changes via Twilio or similar, as a fallback when push delivery depends on network/internet availability
-- **Notification preferences** — In-app settings to toggle push and SMS notifications on/off, configure the SMS phone number, and select which state transitions trigger alerts
+- **More notification preferences** — The Settings sheet already switches state-change and overdue-exercise pushes on or off per phone; still to do are SMS on/off with a phone number, and choosing individual state transitions
 - **Extended telemetry** — Connect to the generator controller's Modbus interface to monitor battery voltage, coolant temperature, oil pressure, and RPM, in addition to the transfer switch data currently collected
 - **Multiple generators** — Support monitoring more than one generator from a single app instance
 - **Localization** — Add string catalog entries for all user-facing text
