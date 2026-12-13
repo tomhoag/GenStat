@@ -156,8 +156,14 @@ class TestDeviceTokens:
         assert tokens == ["token_aaa", "token_bbb"]
 
     @patch("supabase_client.get")
-    def test_get_device_tokens_empty(self, mock_get):
+    def test_get_device_tokens_fetch_failure_is_none(self, mock_get):
+        # A failed lookup must not look like "no devices" (#9 review).
         mock_get.return_value = None
+        assert db.get_device_tokens() is None
+
+    @patch("supabase_client.get")
+    def test_get_device_tokens_no_rows_is_empty_list(self, mock_get):
+        mock_get.return_value = []
         assert db.get_device_tokens() == []
 
     @patch("supabase_client.patch")

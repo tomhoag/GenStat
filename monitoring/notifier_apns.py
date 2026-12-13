@@ -86,14 +86,18 @@ class APNsNotifier(Notifier):
         or "exercise_overdue"); devices that turned it off are skipped. None
         means the alert always goes to every active device.
 
-        Returns False only if there were devices to send to and none accepted
-        the push, so callers can retry later.
+        Returns False if the device tokens couldn't be fetched, or if there
+        were devices to send to and none accepted the push, so callers can
+        retry later (for the stale alert: on the next watchdog trip).
         """
         if not APNS_ENABLED:
             log.info(f"[apns disabled] {title}: {message}")
             return True
 
         tokens = self._persistence.get_device_tokens(category)
+        if tokens is None:
+            log.error(f"Could not fetch device tokens — '{title}' not sent, will retry")
+            return False
         if not tokens:
             if category:
                 log.info(f"No device tokens want '{category}' alerts — skipping push")
@@ -190,6 +194,9 @@ class APNsNotifier(Notifier):
         """Send a test push notification with verbose logging."""
         log.info("=== APNs Test Push ===")
         tokens = self._persistence.get_device_tokens()
+        if tokens is None:
+            log.error("Could not fetch device tokens from Supabase — cannot test push")
+            return
         log.info(f"Device tokens: {len(tokens)} active")
         if not tokens:
             log.error("No active device tokens found — cannot test push")

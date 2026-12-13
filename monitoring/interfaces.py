@@ -84,8 +84,11 @@ class PersistenceBackend(ABC):
         ...
 
     @abstractmethod
-    def get_device_tokens(self, category: str | None = None) -> list[str]:
-        """Return active device tokens; with a category, only devices that want that alert."""
+    def get_device_tokens(self, category: str | None = None) -> list[str] | None:
+        """Return active device tokens; with a category, only devices that want that alert.
+
+        None means the lookup failed (not "no devices"), so the alert must be retried.
+        """
         ...
 
     def get_last_exercise_at(self) -> str | None:

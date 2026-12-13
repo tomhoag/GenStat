@@ -129,7 +129,7 @@ ALERT_CATEGORY_COLUMNS = {
 }
 
 
-def get_device_tokens(category: str | None = None) -> list[str]:
+def get_device_tokens(category: str | None = None) -> list[str] | None:
     """Fetch active device tokens from the device_tokens table.
 
     With a category (see ALERT_CATEGORY_COLUMNS), only devices that have
@@ -137,6 +137,9 @@ def get_device_tokens(category: str | None = None) -> list[str]:
     example because the database has not been migrated to add the
     notify_* columns yet, every active device is returned instead, so a
     missing migration never silences alerts.
+
+    Returns None if the tokens couldn't be fetched at all, which is not the
+    same as "no devices": callers must treat it as a failed delivery.
     """
     if category is not None:
         column = ALERT_CATEGORY_COLUMNS[category]
@@ -145,7 +148,9 @@ def get_device_tokens(category: str | None = None) -> list[str]:
             return [row["token"] for row in rows]
         log.warning(f"Could not filter device tokens by {column} — sending to all active devices")
     rows = get("device_tokens", "active=eq.true&select=token")
-    return [row["token"] for row in rows] if rows else []
+    if rows is None:
+        return None
+    return [row["token"] for row in rows]
 
 
 def mark_token_inactive(token: str) -> None:

@@ -126,3 +126,30 @@ class TestRecovered:
         path = tmp_path / "stale_alert_state.json"
         path.write_text("junk")
         assert not StaleAlertState(str(path)).active()
+
+
+class TestStaleAlertWhenSupabaseIsDown:
+    """Review fix: a failed token lookup must not count as "alert sent"."""
+
+    def test_notify_stale_fails_when_tokens_unavailable(self):
+        from unittest.mock import MagicMock, patch
+        from notifier_apns import APNsNotifier
+        persistence = MagicMock()
+        persistence.get_device_tokens.return_value = None
+        with patch("notifier_apns.APNS_ENABLED", True), \
+             patch("notifier_apns.httpx.Client") as client_cls:
+            assert APNsNotifier(persistence).notify_stale(20) is False
+            client_cls.assert_not_called()
+
+    def test_stale_alert_not_recorded_so_next_trip_retries(self, tmp_path):
+        from unittest.mock import MagicMock
+        from datetime import datetime, timezone
+        from generator_monitor import handle_stale
+        from stale_alert import StaleAlertState
+        stale = StaleAlertState(str(tmp_path / "stale.json"))
+        notifier = MagicMock()
+        notifier.notify_stale.return_value = False
+        now = datetime(2026, 12, 12, 20, 0, tzinfo=timezone.utc)
+        handle_stale(stale, [notifier], 20 * 60, now)
+        assert not stale.active()
+        assert stale.should_alert(now)
