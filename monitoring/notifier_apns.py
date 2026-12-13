@@ -31,6 +31,9 @@ APNS_TEAM_ID = config.get("apns", "team_id")
 APNS_BUNDLE_ID = config.get("apns", "bundle_id")
 APNS_USE_SANDBOX = config.getboolean("apns", "use_sandbox")
 
+# APNs 400 reasons that mean the token itself is no good for this app.
+_BAD_TOKEN_REASONS = ("BadDeviceToken", "DeviceTokenNotForTopic")
+
 # JWT refresh interval — tokens are refreshed before APNs' 60-minute expiry
 _JWT_REFRESH_SECONDS = 2700  # 45 minutes
 
@@ -112,6 +115,7 @@ class APNsNotifier(Notifier):
         }
 
         delivered = 0
+        rejected: list[str] = []
         try:
             with httpx.Client(http2=True) as client:
                 for token in tokens:
@@ -124,10 +128,26 @@ class APNsNotifier(Notifier):
                     elif resp.status_code == 410:
                         log.warning(f"Token expired: ...{token[-8:]}, marking inactive")
                         self._persistence.mark_token_inactive(token)
+                    elif resp.status_code == 400 and _apns_reason(resp) in _BAD_TOKEN_REASONS:
+                        log.warning(f"APNs rejected token ...{token[-8:]}: {_apns_reason(resp)}")
+                        rejected.append(token)
                     else:
                         log.error(f"APNs error {resp.status_code} for ...{token[-8:]}: {resp.text}")
         except httpx.RequestError as e:
             log.error(f"Failed to send APNs push: {e}")
+
+        # A wrong use_sandbox or bundle_id makes APNs reject *every* token
+        # with these reasons, so only deactivate rejected tokens when another
+        # device accepted the same push.
+        if rejected and delivered:
+            for token in rejected:
+                log.warning(f"Marking token ...{token[-8:]} inactive")
+                self._persistence.mark_token_inactive(token)
+        elif rejected:
+            log.error(
+                "APNs rejected every device token — check use_sandbox, bundle_id "
+                "and team_id in monitor.conf; not deactivating any tokens"
+            )
         return delivered > 0
 
     def notify_state_change(self, old_state: State, new_state: State,
@@ -214,3 +234,11 @@ class APNsNotifier(Notifier):
                 log.info(f"Response headers: {dict(resp.headers)}")
                 if resp.text:
                     log.info(f"Response body: {resp.text}")
+
+
+def _apns_reason(resp) -> str | None:
+    """The "reason" field of an APNs error response, if any."""
+    try:
+        return resp.json().get("reason")
+    except (ValueError, AttributeError):
+        return None

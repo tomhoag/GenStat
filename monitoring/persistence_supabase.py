@@ -86,7 +86,8 @@ class SupabasePersistence(PersistenceBackend):
     def retry_pending_status(self) -> None:
         if not self._status_dirty or self._pending_status is None:
             return
-        self._pending_status["updated_at"] = datetime.now(timezone.utc).isoformat()
+        # Keep the original updated_at: it's when the state changed. The app
+        # shows "since …" from it, and startup resumes state_entered_at from it.
         if db.upsert("generator_status", self._pending_status):
             log.info("Dirty generator_status retry succeeded")
             self._status_dirty = False
