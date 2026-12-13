@@ -212,7 +212,7 @@ class TestAlertCategories:
 
 class TestExerciseReminderAction:
     """The overdue-exercise push carries the category that adds the app's
-    "Remind me at 12:30" button; no other push does."""
+    "Remind me to reset at 12:30" button; no other push does."""
 
     def _payloads(self, mock_client_cls, send):
         client = mock_client_cls.return_value.__enter__.return_value

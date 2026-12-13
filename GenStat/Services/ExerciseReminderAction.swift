@@ -1,7 +1,7 @@
 import Foundation
 import UserNotifications
 
-/// The "Remind me at 12:30" button on the monitor's overdue-exercise push.
+/// The "Remind me to reset at 12:30" button on the monitor's overdue-exercise push.
 ///
 /// The monitor tags that push with `categoryIdentifier`. Long-pressing it
 /// shows the button; tapping it schedules a local notification for the next
@@ -21,7 +21,7 @@ enum ExerciseReminderAction {
     static var category: UNNotificationCategory {
         let remind = UNNotificationAction(
             identifier: remindActionIdentifier,
-            title: String(localized: "Remind me at 12:30"),
+            title: String(localized: "Remind me to reset at 12:30"),
             options: []
         )
         return UNNotificationCategory(

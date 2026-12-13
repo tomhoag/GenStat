@@ -1,13 +1,13 @@
 {
   "sourceLanguage" : "en",
   "strings" : {
-    "Remind me at 12:30" : {
+    "Remind me to reset at 12:30" : {
       "comment" : "Button on the overdue-exercise push that schedules a reminder for 12:30 PM.",
       "localizations" : {
         "es" : {
           "stringUnit" : {
             "state" : "translated",
-            "value" : "Recordármelo a las 12:30"
+            "value" : "Recordarme restablecerlo a las 12:30"
           }
         }
       }

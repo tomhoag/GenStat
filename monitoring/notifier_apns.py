@@ -35,7 +35,7 @@ APNS_USE_SANDBOX = config.getboolean("apns", "use_sandbox")
 _JWT_REFRESH_SECONDS = 2700  # 45 minutes
 
 # Notification category the app registers for the overdue-exercise push; it
-# adds the "Remind me at 12:30" button. Must match
+# adds the "Remind me to reset at 12:30" button. Must match
 # ExerciseReminderAction.categoryIdentifier in the app.
 EXERCISE_OVERDUE_APNS_CATEGORY = "EXERCISE_OVERDUE"
 

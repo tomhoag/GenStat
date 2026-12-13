@@ -49,6 +49,11 @@ struct ExerciseReminderActionTests {
         #expect(action?.options.contains(.foreground) == false)
     }
 
+    @Test("Button reads \"Remind me to reset at 12:30\"")
+    func buttonTitle() {
+        #expect(ExerciseReminderAction.category.actions.first?.title == "Remind me to reset at 12:30")
+    }
+
     @Test("Reminder request fires once at 12:30 with a fixed identifier")
     func reminderRequest() throws {
         let request = ExerciseReminderAction.reminderRequest(now: date(13, 9, 0), calendar: calendar)
