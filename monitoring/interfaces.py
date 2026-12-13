@@ -84,8 +84,11 @@ class PersistenceBackend(ABC):
         ...
 
     @abstractmethod
-    def get_device_tokens(self, category: str | None = None) -> list[str]:
-        """Return active device tokens; with a category, only devices that want that alert."""
+    def get_device_tokens(self, category: str | None = None) -> list[str] | None:
+        """Return active device tokens; with a category, only devices that want that alert.
+
+        None means the lookup failed (not "no devices"), so the alert must be retried.
+        """
         ...
 
     def get_last_exercise_at(self) -> str | None:
@@ -108,9 +111,16 @@ class Notifier(ABC):
         ...
 
     @abstractmethod
-    def notify_stale(self, minutes_since_last_read: int) -> None:
-        """Send notification that no successful serial read has happened in a while."""
+    def notify_stale(self, minutes_since_last_read: int) -> bool:
+        """Send notification that no successful serial read has happened in a while.
+
+        Return False if it couldn't be delivered.
+        """
         ...
+
+    def notify_recovered(self, minutes_down: int) -> bool:
+        """Send notification that serial reads are working again after an outage."""
+        return True
 
     def notify_exercise_overdue(self, days: int) -> bool:
         """Send the daily overdue-exercise reminder. Return False if it could not be delivered."""

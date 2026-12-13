@@ -103,6 +103,10 @@ If the monitor goes `stale_threshold_minutes` (default 15, see [Configuration](#
 
 This exists because the supervisor alone only restarts a *crashed* process — a process that stays alive but silently stops receiving serial data (e.g. after a USB adapter reset) looks "healthy" to the supervisor indefinitely. The watchdog turns that failure mode into a normal restart-and-alert instead of a silent, unbounded outage.
 
+- **Missing port.** If the serial port can't be opened at startup (adapter unplugged, or not enumerated yet after boot), the monitor keeps running and retries on every poll, so the watchdog alerts. It doesn't exit and restart silently.
+- **Dropouts.** After a failed read, the port is closed and reopened on the next poll, which usually recovers from a USB reset before the watchdog has to restart anything.
+- **One alert per outage.** "GenStat Not Responding" is sent once per outage, even though the watchdog keeps restarting the process. While the link stays down, it's repeated every `stale_reminder_hours` (default 6) with the total time down. When readings resume, one "GenStat Back Online" push says how long it was down. This state lives in `monitoring/stale_alert_state.json` (gitignored).
+
 ---
 
 ## ⚠️ Safety Warning
@@ -328,6 +332,7 @@ retry_delay = 2
 
 - **`serial.port`** — `/dev/ttyUSB0` on a Pi; on macOS this is a `/dev/cu.usbserial-XXXX` path that's specific to the physical adapter (check `ls /dev/cu.*`).
 - **`monitor.stale_threshold_minutes`** — how long the monitor can go without a successful serial read before it alerts and restarts itself (see [Staleness watchdog](#staleness-watchdog)). Omitting this key defaults to 15.
+- **`monitor.stale_reminder_hours`** — while the serial link stays down, how often "GenStat Not Responding" is repeated. Default 6.
 - **`monitor.exercise_reminder_days`** — the reminder fires once the last exercise is more than this many whole days old. Default 7. See [Overdue-exercise reminder](#overdue-exercise-reminder).
 - **`monitor.exercise_reminder_hour`** — the local hour (0–23) from which the daily reminder can be sent. Default 10.
 - **`apns.key_id`** / **`apns.team_id`** — the APNs Auth Key and the Apple Developer team it belongs to. They must be the same team that signs the app: currently Off By One Studio LLC, `U8CJZMVND9`, with key `2YAF9CJDHJ`. The key file `AuthKey_<key_id>.p8` goes in the project root. See the [root README](../README.md#3-apple-developer-team-and-push-key).
@@ -420,7 +425,8 @@ Three abstract base classes define the contract between layers:
 
 **`Notifier`** — sends notifications on state transitions
 - `notify_state_change(old_state, new_state, data)`
-- `notify_stale(minutes_since_last_read)` — sent by the staleness watchdog before it restarts the process
+- `notify_stale(minutes_down) → bool` — sent by the staleness watchdog before it restarts the process (once per outage, then every `stale_reminder_hours`)
+- `notify_recovered(minutes_down) → bool` — "back online" after a stale alert
 - `notify_exercise_overdue(days) → bool` — the daily overdue-exercise reminder; returns `False` if no device accepted it, so the caller retries later
 
 Each notifier implements its own policy for which transitions warrant a notification, and tags each push with the category the app's per-device switches control. Notifiers that need device tokens (e.g., `APNsNotifier`) receive the `PersistenceBackend` via constructor injection rather than accessing the database directly.

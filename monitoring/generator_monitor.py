@@ -25,6 +25,9 @@ Staleness watchdog:
   (monitor.conf, default 15), the monitor sends an APNs alert and exits.
   launchd's KeepAlive then restarts it — this catches the "process alive
   but serial silently dead" failure mode that KeepAlive alone misses.
+  The alert is sent once per outage (stale_alert_state.json), repeated
+  every `stale_reminder_hours`, and followed by "back online" when reads
+  resume. A missing port is retried on every poll instead of exiting.
 
 Overdue-exercise reminder:
   When the last weekly exercise (generator_status.last_exercise_at) is more
@@ -56,14 +59,13 @@ import os
 import time
 from datetime import datetime, timezone
 
-import serial
-
 from interfaces import Notifier, PersistenceBackend, State, STATE_MESSAGES, TransferSwitchData
 from config_secrets import config
 from transfer_switch import KohlerRDTReader, MockKohlerReader, MOCK_SCENARIOS
 from persistence_supabase import SupabasePersistence
 from notifier_apns import APNsNotifier
 from exercise_reminder import ExerciseReminder, parse_timestamp
+from stale_alert import StaleAlertState
 
 
 # ── Logging ───────────────────────────────────────────────────────────────────
@@ -87,6 +89,14 @@ STALE_THRESHOLD_MINUTES = config.getint(
     "monitor", "stale_threshold_minutes", fallback=15
 )
 
+# While the link stays down across watchdog restarts, "GenStat Not
+# Responding" is repeated only this often. The state lives in a file so a
+# restart doesn't reset it.
+STALE_REMINDER_HOURS = config.getint("monitor", "stale_reminder_hours", fallback=6)
+STALE_ALERT_STATE_PATH = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "stale_alert_state.json"
+)
+
 # Overdue-exercise reminder: alert once the last exercise is more than this
 # many whole days old, once a day at or after this local hour (0-23).
 EXERCISE_REMINDER_DAYS = config.getint("monitor", "exercise_reminder_days", fallback=7)
@@ -108,6 +118,43 @@ def on_state_change(old_state: State, new_state: State, data: TransferSwitchData
 
     for notifier in notifiers:
         notifier.notify_state_change(old_state, new_state, data)
+
+
+# ── Staleness watchdog ──────────────────────────────────────────────────────
+
+def handle_stale(stale: StaleAlertState, notifiers: list[Notifier],
+                 stale_seconds: float, now: datetime) -> None:
+    """Send "GenStat Not Responding" unless it was already sent for this outage."""
+    if not stale.should_alert(now):
+        log.error("Serial link still down — alert already sent, not repeating yet")
+        return
+    minutes = stale.down_minutes(now, stale_seconds)
+
+    def send(notifier: Notifier) -> bool:
+        try:
+            return notifier.notify_stale(minutes) is not False
+        except Exception:
+            log.exception(f"{type(notifier).__name__} failed sending the stale alert")
+            return False
+
+    if all([send(notifier) for notifier in notifiers]):
+        stale.record_alert(now, stale_seconds)
+    else:
+        log.warning("Stale alert not delivered — will try again on the next watchdog trip")
+
+
+def handle_recovered(stale: StaleAlertState, notifiers: list[Notifier], now: datetime) -> None:
+    """After a good read, send "back online" once if an outage alert went out."""
+    if not stale.active():
+        return
+    minutes = stale.down_minutes(now, 0)
+    log.info(f"Serial link recovered after {minutes} minutes")
+    for notifier in notifiers:
+        try:
+            notifier.notify_recovered(minutes)
+        except Exception:
+            log.exception(f"{type(notifier).__name__} failed sending the recovery alert")
+    stale.clear()
 
 
 # ── Overdue-exercise reminder ───────────────────────────────────────────────
@@ -180,11 +227,10 @@ def main() -> None:
     if args.mock:
         reader = MockKohlerReader(scenario=args.scenario, block_delay=args.block_delay)
     else:
-        try:
-            reader = KohlerRDTReader()
-        except serial.SerialException as e:
-            log.error(f"Could not open serial port: {e}")
-            return
+        # Doesn't raise if the port is missing: it keeps retrying on each
+        # read, so the staleness watchdog can alert instead of the process
+        # exiting and restarting silently forever.
+        reader = KohlerRDTReader()
 
     # Seed state from Supabase so a restart doesn't trigger a spurious
     # UNKNOWN → NORMAL transition that overwrites the real updated_at.
@@ -219,6 +265,7 @@ def main() -> None:
     # before it alerts, rather than alerting instantly on every restart.
     last_successful_read = time.time()
     stale_alert_sent = False
+    stale = StaleAlertState(STALE_ALERT_STATE_PATH, reminder_hours=STALE_REMINDER_HOURS)
 
     try:
         while True:
@@ -235,8 +282,7 @@ def main() -> None:
                         f"No successful serial read in {stale_minutes} minutes — "
                         f"alerting and restarting"
                     )
-                    for notifier in notifiers:
-                        notifier.notify_stale(stale_minutes)
+                    handle_stale(stale, notifiers, stale_for, datetime.now(timezone.utc))
                     stale_alert_sent = True
                     break  # fall through to finally; launchd's KeepAlive restarts us
 
@@ -247,6 +293,7 @@ def main() -> None:
             log.info(f"Parsed: {data}")
             last_successful_read = time.time()
             stale_alert_sent = False
+            handle_recovered(stale, notifiers, datetime.now(timezone.utc))
 
             new_state = reader.determine_state(data, current_state)
             log.info(f"State: {new_state.value} — {STATE_MESSAGES.get(new_state, '')}")

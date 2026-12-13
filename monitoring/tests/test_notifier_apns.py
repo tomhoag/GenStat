@@ -208,3 +208,23 @@ class TestAlertCategories:
         client.post.return_value = MagicMock(status_code=200, headers={})
         with patch.object(notifier, "_get_jwt", return_value="jwt"):
             assert notifier._send("t", "m") is True
+
+
+class TestStaleAndRecovered:
+
+    def test_notify_stale_returns_send_result(self):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send", return_value=False):
+            assert notifier.notify_stale(20) is False
+
+    @pytest.mark.parametrize("minutes,text", [
+        (1, "1 minute"), (45, "45 minutes"), (60, "1 hour"), (135, "2 hours 15 min"),
+    ])
+    def test_back_online_message(self, minutes, text):
+        notifier = _make_notifier()
+        with patch.object(notifier, "_send", return_value=True) as mock_send:
+            assert notifier.notify_recovered(minutes) is True
+        title, body = mock_send.call_args[0][:2]
+        assert title == "GenStat Back Online"
+        assert body.endswith(f"after {text}.")
+        assert mock_send.call_args[1].get("category") is None
