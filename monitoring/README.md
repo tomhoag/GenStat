@@ -35,7 +35,7 @@ If the test push doesn't arrive, see [Troubleshooting](#troubleshooting) below.
 
 ## How It Works
 
-The service reads voltage data from the transfer switch over RS-232 every ~30 seconds and determines which of four states the system is in:
+The service reads voltage data from the transfer switch over RS-232 about once a minute and determines which of four states the system is in:
 
 | Utility Voltage | Generator Voltage | State | What It Means |
 |---|---|---|---|
@@ -136,7 +136,7 @@ The chain has four components between the transfer switch and the host:
 
 ### Serial Protocol
 
-The Kohler MPAC 500 controller outputs status data automatically every ~30 seconds with no query required:
+The Kohler MPAC 500 controller outputs status data automatically about once a minute with no query required:
 
 - **Baud:** 19200 | **Data:** 8N1 | **Flow:** XOn/XOff
 
@@ -251,17 +251,19 @@ tail -f /Users/<user>/GenStat/monitoring/genstat.log
 
 #### Log file and permissions
 
-launchd can't rotate the file it redirects stdout to, which is how `genstat.log` grew without limit. To have the monitor rotate its own log:
+launchd can't rotate the file it redirects stdout to, which is how `genstat.log` grew without limit. To have the monitor rotate its own log, make **both** of these changes together:
 
 1. Add `log_file = genstat.log` under `[monitor]` in `monitor.conf`.
 2. In the plist, point `StandardOutPath` and `StandardErrorPath` at `/Users/<user>/GenStat/monitoring/genstat-stderr.log` instead. That file then only catches output from before logging starts, such as a crash on import.
+
+Step 1 without step 2 leaves launchd and the monitor both writing `genstat.log`: lines can appear twice, and after a rotation launchd keeps writing into the renamed `genstat.log.1`. The monitor logs a warning at startup when it finds that. Step 2 needs a reload of the plist (`launchctl bootout` then `bootstrap`), not just a restart of the process.
 3. Make the existing log and the secrets owner-only:
    ```bash
-   chmod 600 ~/GenStat/monitoring/genstat.log ~/GenStat/Secrets.xcconfig ~/GenStat/AuthKey_*.p8
+   chmod 600 ~/GenStat/monitoring/genstat.log ~/GenStat/Secrets.xcconfig ~/GenStat/AuthKey_*.p8 ~/GenStat/monitoring/monitor_secrets.conf
    ```
 4. Restart the daemon.
 
-At startup the monitor logs a warning for `Secrets.xcconfig` or the APNs key if other users can read them. The log no longer contains full device tokens, because httpx's per-request INFO lines are switched off.
+At startup the monitor logs a warning for `Secrets.xcconfig`, the APNs key or `monitoring/monitor_secrets.conf` (the Supabase secret key, once PR #13 is in) if other users can read them. The log no longer contains full device tokens, because httpx's per-request INFO lines are switched off.
 
 To restart after a code change, always use `launchctl kickstart -k` rather than manually `kill`-ing and re-launching the process by hand — a manually started process and the daemon's own respawned copy can end up running simultaneously and fighting over the serial port (`"device reports readiness to read but returned no data (device disconnected or multiple access on port?)"` in the log is the symptom).
 
@@ -334,7 +336,7 @@ retry_delay = 2
 - **`serial.port`** — `/dev/ttyUSB0` on a Pi; on macOS this is a `/dev/cu.usbserial-XXXX` path that's specific to the physical adapter (check `ls /dev/cu.*`).
 - **`monitor.stale_threshold_minutes`** — how long the monitor can go without a successful serial read before it alerts and restarts itself (see [Staleness watchdog](#staleness-watchdog)). Omitting this key defaults to 15.
 - **`monitor.critical_confirm_readings`** — how many consecutive Critical readings it takes before the monitor enters Critical and sends "Generator Critical". Default 2. The first reading after utility drops often shows both voltages low because the generator is still starting. Set to 1 to alert on a single reading.
-- **`monitor.log_file`** — when set (for example `genstat.log`, relative to `monitoring/`), the monitor writes its log to this file itself, rotates it at 10 MB keeping 5 old copies (`genstat.log.1` … `.5`), and creates the files owner-only (`600`). When unset, it logs to stderr as before. See [Log file and permissions](#log-file-and-permissions).
+- **`monitor.log_file`** — when set (for example `genstat.log`, relative to `monitoring/`), the monitor writes its log to this file itself, rotates it at 10 MB keeping 5 old copies (`genstat.log.1` … `.5`), and creates the files owner-only (`600`). When unset, it logs to stderr as before. Only set it together with the plist change described in [Log file and permissions], or launchd and the monitor both write `genstat.log`. See [Log file and permissions](#log-file-and-permissions).
 - **`monitor.exercise_reminder_days`** — the reminder fires once the last exercise is more than this many whole days old. Default 7. See [Overdue-exercise reminder](#overdue-exercise-reminder).
 - **`monitor.exercise_reminder_hour`** — the local hour (0–23) from which the daily reminder can be sent. Default 10.
 - **`apns.key_id`** / **`apns.team_id`** — the APNs Auth Key and the Apple Developer team it belongs to. They must be the same team that signs the app: currently Off By One Studio LLC, `U8CJZMVND9`, with key `2YAF9CJDHJ`. The key file `AuthKey_<key_id>.p8` goes in the project root. See the [root README](../README.md#3-apple-developer-team-and-push-key).

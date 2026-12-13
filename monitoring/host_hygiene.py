@@ -14,6 +14,7 @@ from __future__ import annotations
 import logging
 import logging.handlers
 import os
+import sys
 import stat
 
 LOG_FORMAT = "%(asctime)s  %(levelname)-8s  %(message)s"
@@ -55,6 +56,28 @@ def log_to_rotating_file(path: str, max_bytes: int = LOG_MAX_BYTES,
     root.addHandler(handler)
     root.setLevel(logging.INFO)
     return handler
+
+
+def redirected_into(path: str, streams=None) -> bool:
+    """True if stdout or stderr already writes to `path`.
+
+    That is the case when launchd's StandardOutPath/StandardErrorPath still
+    point at the file the monitor was told to log to: both would write the
+    same file, every line could appear twice, and after a rotation launchd
+    keeps writing into the renamed genstat.log.1.
+    """
+    try:
+        target = os.stat(path)
+    except OSError:
+        return False
+    for stream in streams if streams is not None else (sys.stdout, sys.stderr):
+        try:
+            st = os.fstat(stream.fileno())
+        except (OSError, ValueError, AttributeError):
+            continue
+        if (st.st_dev, st.st_ino) == (target.st_dev, target.st_ino):
+            return True
+    return False
 
 
 def world_or_group_readable(path: str) -> bool:

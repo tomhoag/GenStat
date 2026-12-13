@@ -150,3 +150,28 @@ class TestRetryKeepsUpdatedAt:
         original = mock_db.upsert.call_args_list[0].args[1]["updated_at"]
         p.retry_pending_status()
         assert mock_db.upsert.call_args_list[1].args[1]["updated_at"] == original
+
+
+class TestReviewFixes:
+    """Fixes from the PR #12 review."""
+
+    def test_launchd_redirect_into_log_file_is_detected(self, tmp_path):
+        from host_hygiene import redirected_into
+        path = tmp_path / "genstat.log"
+        with open(path, "a") as same, open(tmp_path / "other.log", "a") as other:
+            assert redirected_into(str(path), streams=[other, same]) is True
+            assert redirected_into(str(path), streams=[other]) is False
+
+    def test_missing_log_file_is_not_a_redirect(self, tmp_path):
+        from host_hygiene import redirected_into
+        assert redirected_into(str(tmp_path / "nope.log")) is False
+
+    def test_monitor_secrets_conf_is_checked(self):
+        import inspect
+        import generator_monitor
+        assert '"monitor_secrets.conf"' in inspect.getsource(generator_monitor.main)
+
+    def test_header_says_once_a_minute(self):
+        import generator_monitor
+        assert "30 seconds" not in generator_monitor.__doc__
+        assert "once a minute" in generator_monitor.__doc__

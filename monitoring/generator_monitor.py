@@ -2,7 +2,7 @@
 generator_monitor.py
 
 Monitors Kohler RDT transfer switch via RS-232 serial port.
-The RDT sends a status block about every 30 seconds; the monitor reads a
+The RDT sends a status block about once a minute; the monitor reads a
 block, determines system state, then waits `poll_interval` (monitor.conf,
 35 s) before reading again.
 
@@ -67,7 +67,8 @@ from transfer_switch import KohlerRDTReader, MockKohlerReader, MOCK_SCENARIOS
 from persistence_supabase import SupabasePersistence
 from notifier_apns import APNsNotifier
 from exercise_reminder import ExerciseReminder, parse_timestamp
-from host_hygiene import log_to_rotating_file, quiet_http_loggers, warn_about_readable_secrets
+from host_hygiene import (log_to_rotating_file, quiet_http_loggers, redirected_into,
+                          warn_about_readable_secrets)
 
 
 # ── Logging ───────────────────────────────────────────────────────────────────
@@ -216,11 +217,18 @@ def main() -> None:
         path = LOG_FILE if os.path.isabs(LOG_FILE) else os.path.join(
             os.path.dirname(os.path.abspath(__file__)), LOG_FILE)
         log_to_rotating_file(path)
+        if redirected_into(path):
+            log.warning(
+                f"launchd is also writing stdout/stderr to {path}. Point StandardOutPath and "
+                f"StandardErrorPath in the plist at genstat-stderr.log, or lines are duplicated "
+                f"and rotation breaks (see README: Log file and permissions)"
+            )
 
     repo_dir = os.path.normpath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
     warn_about_readable_secrets(
         [os.path.join(repo_dir, "Secrets.xcconfig"),
-         os.path.join(repo_dir, f"AuthKey_{config.get('apns', 'key_id')}.p8")],
+         os.path.join(repo_dir, f"AuthKey_{config.get('apns', 'key_id')}.p8"),
+         os.path.join(repo_dir, "monitoring", "monitor_secrets.conf")],
         log,
     )
 
