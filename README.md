@@ -142,7 +142,7 @@ All monitoring data is stored in **Supabase** (hosted PostgreSQL with REST API).
 | `last_exercise_at` | `timestamptz` | Last completed exercise |
 | `last_outage_at` | `timestamptz` | Most recent outage start |
 | `last_outage_duration_seconds` | `int` | Most recent outage duration |
-| `exercise_schedule_check_needed` | `boolean` | Flag for exercise schedule reminder |
+| `exercise_schedule_check_needed` | `boolean` | Shows the app's "exercise schedule may need reprogramming" banner. Set when an outage ends; cleared by the monitor on the next exercise run, or by "Yes, it's set" in the app |
 | `last_service_hours` | `float` | Runtime hours at last service |
 | `service_interval_hours` | `float` | Hours between services (default 200) |
 | `service_check_needed` | `boolean` | Flag for service reminder |

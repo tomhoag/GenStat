@@ -96,6 +96,11 @@ class PersistenceBackend(ABC):
         """Return the stored time of the last exercise (ISO 8601), or None."""
         return None
 
+    def clear_exercise_schedule_check(self) -> bool:
+        """Turn off the app's "exercise schedule may need reprogramming"
+        banner. Return False if the write failed, so it can be retried."""
+        return True
+
     @abstractmethod
     def mark_token_inactive(self, token: str) -> None:
         """Mark a device token as no longer valid."""

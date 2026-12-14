@@ -125,14 +125,14 @@ struct StatusView: View {
             .animation(.default, value: monitor.errorMessage)
             .animation(.default, value: monitor.status?.exerciseScheduleCheckNeeded)
             .animation(.default, value: monitor.status?.serviceCheckNeeded)
-            .alert("Dismiss Exercise Reminder?",
+            .alert("Schedule is set?",
                    isPresented: $showExerciseConfirmation) {
-                Button("Dismiss") {
+                Button("Yes, it's set") {
                     Task { await monitor.dismissExerciseReminder() }
                 }
-                Button("Cancel", role: .cancel) { }
+                Button("Not yet", role: .cancel) { }
             } message: {
-                Text("Confirm you have verified the weekly exercise schedule on the generator controller.")
+                Text("Confirm the weekly exercise is set on the transfer switch.")
             }
             .alert("Mark Service Complete?",
                    isPresented: $showServiceConfirmation) {

@@ -130,6 +130,21 @@ class SupabasePersistence(PersistenceBackend):
         else:
             log.warning("Dirty generator_status retry still failing")
 
+    def clear_exercise_schedule_check(self) -> bool:
+        """Set exercise_schedule_check_needed back to false.
+
+        Only that column is written, so updated_at (the time of the last state
+        change) is kept. A failed status write still waiting for retry loses
+        its own copy of the flag, so the retry can't turn the banner back on.
+        """
+        if self._pending_status is not None:
+            self._pending_status.pop("exercise_schedule_check_needed", None)
+        if db.upsert("generator_status", {"id": 1, "exercise_schedule_check_needed": False}):
+            log.info("Exercise run seen — cleared the exercise-schedule check")
+            return True
+        log.warning("Could not clear the exercise-schedule check — will retry")
+        return False
+
     def get_device_tokens(self, category: str | None = None) -> list[str] | None:
         return db.get_device_tokens(category)
 

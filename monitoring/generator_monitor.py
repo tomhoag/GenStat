@@ -273,6 +273,25 @@ class StateConfirmer:
         return current
 
 
+# ── Exercise-schedule check ─────────────────────────────────────────────────
+
+def clear_schedule_check_on_exercise(data: TransferSwitchData, persistence: PersistenceBackend,
+                                     cleared: bool) -> bool:
+    """Clear the app's "exercise schedule may need reprogramming" banner once
+    per exercise run, and return whether this run has cleared it.
+
+    Only the switch's exerciser flag counts: a scheduled exercise (or one
+    started with the Exercise button) proves a schedule is set. A test run
+    (test flag) says nothing about the schedule, so it leaves the banner.
+    A failed write is retried on the next reading of the same run.
+    """
+    if not data.exerciser_active:
+        return False
+    if cleared or data.test_mode_active:
+        return cleared
+    return persistence.clear_exercise_schedule_check()
+
+
 # ── Overdue-exercise reminder ───────────────────────────────────────────────
 
 def load_last_exercise(reminder: ExerciseReminder, persistence: PersistenceBackend) -> None:
@@ -415,6 +434,7 @@ def main() -> None:
     # before it alerts, rather than alerting instantly on every restart.
     last_successful_read = time.time()
     stale_alert_sent = False
+    schedule_check_cleared = False  # this exercise run already cleared the banner
     confirmer = StateConfirmer({State.CRITICAL: CRITICAL_CONFIRM_READINGS})
     stale = StaleAlertState(STALE_ALERT_STATE_PATH, reminder_hours=STALE_REMINDER_HOURS)
 
@@ -459,6 +479,9 @@ def main() -> None:
                 state_entered_at = time.time()
             else:
                 persistence.retry_pending_status()
+
+            schedule_check_cleared = clear_schedule_check_on_exercise(
+                data, persistence, schedule_check_cleared)
 
             if alerts is not None and len(alerts):
                 deliver_pending_alerts(alerts, notifiers, datetime.now(timezone.utc))
