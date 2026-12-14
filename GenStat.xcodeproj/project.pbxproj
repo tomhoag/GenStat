@@ -70,6 +70,11 @@
 			path = GenStatTests;
 			sourceTree = "<group>";
 		};
+		0011FEED2F70C00000A0BEEF /* Manuals */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Manuals;
+			sourceTree = "<group>";
+		};
 		007EFCAE2F6DEC640001C47F /* GenStat */ = {
 			isa = PBXFileSystemSynchronizedRootGroup;
 			path = GenStat;
@@ -81,11 +86,6 @@
 				00E055682F70B20100A0FDEE /* Exceptions for "Gen​Stat​Widget" folder in "Gen​Stat​WidgetExtension" target */,
 			);
 			path = "Gen​Stat​Widget";
-			sourceTree = "<group>";
-		};
-		0011FEED2F70C00000A0BEEF /* Manuals */ = {
-			isa = PBXFileSystemSynchronizedRootGroup;
-			path = Manuals;
 			sourceTree = "<group>";
 		};
 /* End PBXFileSystemSynchronizedRootGroup section */
@@ -192,8 +192,8 @@
 				00E055632F70B20100A0FDEE /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
-				007EFCAE2F6DEC640001C47F /* GenStat */,
 				0011FEED2F70C00000A0BEEF /* Manuals */,
+				007EFCAE2F6DEC640001C47F /* GenStat */,
 			);
 			name = GenStat;
 			packageProductDependencies = (
