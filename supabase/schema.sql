@@ -140,7 +140,8 @@ BEGIN
 END;
 $$;
 
--- "Dismiss Exercise Reminder" in the app.
+-- "Yes, it's set" on the exercise-schedule banner in the app. The monitor
+-- also clears the flag itself when it sees an exercise run.
 CREATE OR REPLACE FUNCTION public.clear_exercise_schedule_check()
 RETURNS void
 LANGUAGE sql
